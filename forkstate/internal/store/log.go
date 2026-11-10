@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -137,7 +138,7 @@ func (l *Log) load() error {
 // The callback receives the latest history and the next local sequence.
 func (l *Log) AppendPrepared(
 	prepare func([]engine.Event, uint64) (engine.Event, error),
-) (engine.Event, error) {
+) (result engine.Event, retErr error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -151,7 +152,19 @@ func (l *Log) AppendPrepared(
 	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
 		return engine.Event{}, fmt.Errorf("lock event log for append: %w", err)
 	}
-	defer syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+
+	defer func() {
+		if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN); err != nil {
+			l.failed = true
+			unlockErr := fmt.Errorf("unlock event log after append: %w", err)
+
+			if retErr != nil {
+				retErr = errors.Join(retErr, unlockErr)
+			} else {
+				retErr = unlockErr
+			}
+		}
+	}()
 
 	if err := l.load(); err != nil {
 		return engine.Event{}, err
@@ -164,7 +177,11 @@ func (l *Log) AppendPrepared(
 	}
 
 	if event.Sequence != next {
-		return engine.Event{}, fmt.Errorf("prepared event has sequence %d; expected %d", event.Sequence, next)
+		return engine.Event{}, fmt.Errorf(
+			"prepared event has sequence %d; expected %d",
+			event.Sequence,
+			next,
+		)
 	}
 
 	data, err := json.Marshal(event)
@@ -184,7 +201,11 @@ func (l *Log) AppendPrepared(
 	}
 	if n != len(data) {
 		l.failed = true
-		return engine.Event{}, fmt.Errorf("incomplete event write: wrote %d of %d bytes", n, len(data))
+		return engine.Event{}, fmt.Errorf(
+			"incomplete event write: wrote %d of %d bytes",
+			n,
+			len(data),
+		)
 	}
 	if err := l.file.Sync(); err != nil {
 		l.failed = true
@@ -207,14 +228,27 @@ func (l *Log) Append(event engine.Event) error {
 }
 
 // ReadEvents refreshes the history from disk and returns a copy.
-func (l *Log) ReadEvents() ([]engine.Event, error) {
+func (l *Log) ReadEvents() (events []engine.Event, retErr error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
 		return nil, fmt.Errorf("lock event log for reading: %w", err)
 	}
-	defer syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+
+	defer func() {
+		if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN); err != nil {
+			l.failed = true
+			events = nil
+
+			unlockErr := fmt.Errorf("unlock event log after reading: %w", err)
+			if retErr != nil {
+				retErr = errors.Join(retErr, unlockErr)
+			} else {
+				retErr = unlockErr
+			}
+		}
+	}()
 
 	if err := l.load(); err != nil {
 		return nil, err
