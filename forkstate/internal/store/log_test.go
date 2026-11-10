@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -114,5 +115,155 @@ func TestAppendContinuesExistingSequence(t *testing.T) {
 
 	if len(reopened.Events()) != 2 {
 		t.Fatalf("expected 2 events, got %d", len(reopened.Events()))
+	}
+}
+
+func TestRecoversIncompleteTrailingRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	first := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    100,
+	}
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	partial := []byte(`{"Sequence":2,"Type":"add","Key":"balance"`)
+	data := append(append(append([]byte(nil), encoded...), '\n'), partial...)
+
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatalf("expected recovery to succeed: %v", err)
+	}
+	defer log.Close()
+
+	events := log.Events()
+	if !reflect.DeepEqual(events, []engine.Event{first}) {
+		t.Fatalf("recovered events = %v, want [%v]", events, first)
+	}
+
+	recoveredData, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expectedData := append(append([]byte(nil), encoded...), '\n')
+	if !reflect.DeepEqual(recoveredData, expectedData) {
+		t.Fatalf("recovered file = %q, want %q", recoveredData, expectedData)
+	}
+}
+
+func TestRecoveryContinuesSequenceAfterReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	first := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    100,
+	}
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := append(append([]byte(nil), encoded...), '\n')
+	data = append(data, []byte(`{"Sequence":2,"Type":"add"`)...)
+
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := engine.Event{
+		Sequence: 2,
+		Type:     "add",
+		Key:      "balance",
+		Value:    50,
+	}
+	if err := log.Append(second); err != nil {
+		t.Fatalf("append after recovery: %v", err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	want := []engine.Event{first, second}
+	if !reflect.DeepEqual(reopened.Events(), want) {
+		t.Fatalf("events = %v, want %v", reopened.Events(), want)
+	}
+}
+
+func TestRejectsCorruptionBeforeTrailingRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	data := []byte(
+		`{"Sequence":1,"Type":"set","Key":"balance","Value":100}` + "\n" +
+			`not valid JSON` + "\n" +
+			`{"Sequence":3`,
+	)
+
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := OpenLog(path)
+	if err == nil {
+		t.Fatal("expected corruption in a complete record to be rejected")
+	}
+}
+
+func TestDiscardsValidJSONWithoutTrailingNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	first := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    100,
+	}
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, encoded, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	if got := log.Events(); len(got) != 0 {
+		t.Fatalf("expected incomplete record to be discarded, got %v", got)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("expected recovered file size 0, got %d", info.Size())
 	}
 }

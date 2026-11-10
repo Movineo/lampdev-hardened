@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -35,7 +36,7 @@ func OpenLog(path string) (*Log, error) {
 
 	log := &Log{file: file, events: make([]engine.Event, 0)}
 
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH); err != nil {
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("lock event log: %w", err)
 	}
@@ -56,35 +57,76 @@ func OpenLog(path string) (*Log, error) {
 }
 
 // load replaces the in-memory history with the current file contents.
-// The caller must hold the Log mutex and an appropriate file lock.
+// The caller must hold the Log mutex and an exclusive file lock.
+//
+// A newline-terminated record is committed. An incomplete trailing record
+// is discarded, while malformed complete records remain fatal corruption.
 func (l *Log) load() error {
 	if _, err := l.file.Seek(0, 0); err != nil {
 		return fmt.Errorf("rewind event log: %w", err)
 	}
 
 	events := make([]engine.Event, 0)
-	scanner := bufio.NewScanner(l.file)
-	scanner.Buffer(make([]byte, 64*1024), maxEventSize)
+	reader := bufio.NewReaderSize(l.file, 64*1024)
 
 	var expected uint64 = 1
+	var validOffset int64
+	var pending []byte
 
-	for scanner.Scan() {
+	for {
+		chunk, readErr := reader.ReadSlice('\n')
+		pending = append(pending, chunk...)
+
+		if len(pending) > maxEventSize+1 {
+			return fmt.Errorf("event log record exceeds maximum size of %d bytes", maxEventSize)
+		}
+
+		if readErr == bufio.ErrBufferFull {
+			continue
+		}
+
+		if readErr == io.EOF {
+			if len(pending) > 0 {
+				// The final record has no terminating newline. Treat it as
+				// an interrupted append and discard only this trailing fragment.
+				if err := l.file.Truncate(validOffset); err != nil {
+					return fmt.Errorf("truncate incomplete trailing event: %w", err)
+				}
+				if err := l.file.Sync(); err != nil {
+					return fmt.Errorf("sync recovered event log: %w", err)
+				}
+			}
+			break
+		}
+
+		if readErr != nil {
+			return fmt.Errorf("read event log: %w", readErr)
+		}
+
+		// ReadSlice returned a newline-terminated record.
+		record := pending[:len(pending)-1]
+		if len(record) > 0 && record[len(record)-1] == '\r' {
+			record = record[:len(record)-1]
+		}
+
 		var event engine.Event
-
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+		if err := json.Unmarshal(record, &event); err != nil {
 			return fmt.Errorf("corrupted event log at sequence %d: %w", expected, err)
 		}
 
 		if event.Sequence != expected {
-			return fmt.Errorf("invalid event sequence: expected %d, got %d", expected, event.Sequence)
+			return fmt.Errorf(
+				"invalid event sequence: expected %d, got %d",
+				expected,
+				event.Sequence,
+			)
 		}
 
 		events = append(events, event)
 		expected++
-	}
 
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read event log: %w", err)
+		validOffset += int64(len(pending))
+		pending = pending[:0]
 	}
 
 	l.events = events
@@ -169,7 +211,7 @@ func (l *Log) ReadEvents() ([]engine.Event, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_SH); err != nil {
+	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
 		return nil, fmt.Errorf("lock event log for reading: %w", err)
 	}
 	defer syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
