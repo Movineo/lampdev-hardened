@@ -18,10 +18,12 @@ const maxEventSize = 4 * 1024 * 1024
 
 // Log stores an append-only sequence of execution events.
 type Log struct {
-	mu     sync.Mutex
-	file   *os.File
-	events []engine.Event
-	failed bool
+	mu      sync.Mutex
+	file    *os.File
+	events  []engine.Event
+	failed  bool
+	writeFn func([]byte) (int, error)
+	syncFn  func() error
 }
 
 // OpenLog opens an existing event log or creates a new one.
@@ -35,7 +37,12 @@ func OpenLog(path string) (*Log, error) {
 		return nil, fmt.Errorf("open event log: %w", err)
 	}
 
-	log := &Log{file: file, events: make([]engine.Event, 0)}
+	log := &Log{
+		file:    file,
+		events:  make([]engine.Event, 0),
+		writeFn: file.Write,
+		syncFn:  file.Sync,
+	}
 
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
 		file.Close()
@@ -194,7 +201,7 @@ func (l *Log) AppendPrepared(
 		return engine.Event{}, fmt.Errorf("seek event log end: %w", err)
 	}
 
-	n, err := l.file.Write(data)
+	n, err := l.writeFn(data)
 	if err != nil {
 		l.failed = true
 		return engine.Event{}, fmt.Errorf("write event: %w", err)
@@ -207,7 +214,7 @@ func (l *Log) AppendPrepared(
 			len(data),
 		)
 	}
-	if err := l.file.Sync(); err != nil {
+	if err := l.syncFn(); err != nil {
 		l.failed = true
 		return engine.Event{}, fmt.Errorf("sync event log: %w", err)
 	}

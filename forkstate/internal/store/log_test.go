@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -265,5 +266,92 @@ func TestDiscardsValidJSONWithoutTrailingNewline(t *testing.T) {
 	}
 	if info.Size() != 0 {
 		t.Fatalf("expected recovered file size 0, got %d", info.Size())
+	}
+}
+
+func TestRecoversPartialWriteFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := engine.Event{Sequence: 1, Type: "set", Key: "balance", Value: 100}
+	if err := log.Append(first); err != nil {
+		t.Fatal(err)
+	}
+
+	log.writeFn = func(data []byte) (int, error) {
+		n, err := log.file.Write(data[:8])
+		if err != nil {
+			return n, err
+		}
+		return n, errors.New("injected partial write failure")
+	}
+
+	second := engine.Event{Sequence: 2, Type: "add", Key: "balance", Value: 50}
+	if err := log.Append(second); err == nil {
+		t.Fatal("expected partial write failure")
+	}
+
+	if err := log.Append(second); err == nil {
+		t.Fatal("expected failed log to reject another append")
+	}
+
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenLog(path)
+	if err != nil {
+		t.Fatalf("reopen after partial write: %v", err)
+	}
+	defer reopened.Close()
+
+	if got := reopened.Events(); !reflect.DeepEqual(got, []engine.Event{first}) {
+		t.Fatalf("recovered events = %v, want [%v]", got, first)
+	}
+}
+
+func TestSyncFailureCanLeaveCompleteRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := engine.Event{Sequence: 1, Type: "set", Key: "balance", Value: 100}
+	if err := log.Append(first); err != nil {
+		t.Fatal(err)
+	}
+
+	log.syncFn = func() error {
+		return errors.New("injected sync failure")
+	}
+
+	second := engine.Event{Sequence: 2, Type: "add", Key: "balance", Value: 50}
+	if err := log.Append(second); err == nil {
+		t.Fatal("expected sync failure")
+	}
+
+	if got := log.Events(); !reflect.DeepEqual(got, []engine.Event{first}) {
+		t.Fatalf("cached events = %v, want only [%v]", got, first)
+	}
+
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenLog(path)
+	if err != nil {
+		t.Fatalf("reopen after sync failure: %v", err)
+	}
+	defer reopened.Close()
+
+	want := []engine.Event{first, second}
+	if got := reopened.Events(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("recovered events = %v, want %v", got, want)
 	}
 }
