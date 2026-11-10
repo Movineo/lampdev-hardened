@@ -1,24 +1,3 @@
-cat >> .gitignore <<'EOF'
-
-# Secrets and credentials
-.env
-.env.*
-*.secret
-lamp-secrets-generated.txt
-config.toml
-user-data
-
-# VM images and generated artifacts
-output/
-*.qcow2
-*.raw
-*.iso
-
-# Temporary files
-*.log
-*.tmp
-EOF
-
 # Secrets and credentials
 .env
 .env.*
@@ -37,20 +16,8 @@ output/
 *.log
 *.tmp
 
-# Secrets and credentials
-.env
-.env.*
-*.secret
-lamp-secrets-generated.txt
-config.toml
-user-data
+# FORKSTATE build artifact
+/forkstate/forkstate
 
-# VM images and generated artifacts
-output/
-*.qcow2
-*.raw
-*.iso
-
-# Temporary files
-*.log
-*.tmp
+# FORKSTATE runtime state
+.forkstate/

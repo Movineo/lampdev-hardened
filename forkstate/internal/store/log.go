@@ -1,0 +1,197 @@
+package store
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+
+	"github.com/Movineo/forkstate/internal/engine"
+)
+
+const maxEventSize = 4 * 1024 * 1024
+
+// Log stores an append-only sequence of execution events.
+type Log struct {
+	mu     sync.Mutex
+	file   *os.File
+	events []engine.Event
+	failed bool
+}
+
+// OpenLog opens an existing event log or creates a new one.
+func OpenLog(path string) (*Log, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return nil, fmt.Errorf("create log directory: %w", err)
+	}
+
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return nil, fmt.Errorf("open event log: %w", err)
+	}
+
+	log := &Log{file: file, events: make([]engine.Event, 0)}
+
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock event log: %w", err)
+	}
+
+	loadErr := log.load()
+	unlockErr := syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+
+	if loadErr != nil {
+		file.Close()
+		return nil, loadErr
+	}
+	if unlockErr != nil {
+		file.Close()
+		return nil, fmt.Errorf("unlock event log: %w", unlockErr)
+	}
+
+	return log, nil
+}
+
+// load replaces the in-memory history with the current file contents.
+// The caller must hold the Log mutex and an appropriate file lock.
+func (l *Log) load() error {
+	if _, err := l.file.Seek(0, 0); err != nil {
+		return fmt.Errorf("rewind event log: %w", err)
+	}
+
+	events := make([]engine.Event, 0)
+	scanner := bufio.NewScanner(l.file)
+	scanner.Buffer(make([]byte, 64*1024), maxEventSize)
+
+	var expected uint64 = 1
+
+	for scanner.Scan() {
+		var event engine.Event
+
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			return fmt.Errorf("corrupted event log at sequence %d: %w", expected, err)
+		}
+
+		if event.Sequence != expected {
+			return fmt.Errorf("invalid event sequence: expected %d, got %d", expected, event.Sequence)
+		}
+
+		events = append(events, event)
+		expected++
+	}
+
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read event log: %w", err)
+	}
+
+	l.events = events
+	return nil
+}
+
+// AppendPrepared serializes event preparation and durable append.
+// The callback receives the latest history and the next local sequence.
+func (l *Log) AppendPrepared(
+	prepare func([]engine.Event, uint64) (engine.Event, error),
+) (engine.Event, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.failed {
+		return engine.Event{}, fmt.Errorf("event log is in a failed state; reopen it")
+	}
+	if prepare == nil {
+		return engine.Event{}, fmt.Errorf("event preparation callback is nil")
+	}
+
+	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
+		return engine.Event{}, fmt.Errorf("lock event log for append: %w", err)
+	}
+	defer syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+
+	if err := l.load(); err != nil {
+		return engine.Event{}, err
+	}
+
+	next := uint64(len(l.events)) + 1
+	event, err := prepare(append([]engine.Event(nil), l.events...), next)
+	if err != nil {
+		return engine.Event{}, err
+	}
+
+	if event.Sequence != next {
+		return engine.Event{}, fmt.Errorf("prepared event has sequence %d; expected %d", event.Sequence, next)
+	}
+
+	data, err := json.Marshal(event)
+	if err != nil {
+		return engine.Event{}, fmt.Errorf("encode event: %w", err)
+	}
+	data = append(data, '\n')
+
+	if _, err := l.file.Seek(0, 2); err != nil {
+		return engine.Event{}, fmt.Errorf("seek event log end: %w", err)
+	}
+
+	n, err := l.file.Write(data)
+	if err != nil {
+		l.failed = true
+		return engine.Event{}, fmt.Errorf("write event: %w", err)
+	}
+	if n != len(data) {
+		l.failed = true
+		return engine.Event{}, fmt.Errorf("incomplete event write: wrote %d of %d bytes", n, len(data))
+	}
+	if err := l.file.Sync(); err != nil {
+		l.failed = true
+		return engine.Event{}, fmt.Errorf("sync event log: %w", err)
+	}
+
+	l.events = append(l.events, event)
+	return event, nil
+}
+
+// Append adds an event whose sequence must match the latest history.
+func (l *Log) Append(event engine.Event) error {
+	_, err := l.AppendPrepared(func(_ []engine.Event, next uint64) (engine.Event, error) {
+		if event.Sequence != next {
+			return engine.Event{}, fmt.Errorf("invalid event sequence: expected %d, got %d", next, event.Sequence)
+		}
+		return event, nil
+	})
+	return err
+}
+
+// ReadEvents refreshes the history from disk and returns a copy.
+func (l *Log) ReadEvents() ([]engine.Event, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_SH); err != nil {
+		return nil, fmt.Errorf("lock event log for reading: %w", err)
+	}
+	defer syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+
+	if err := l.load(); err != nil {
+		return nil, err
+	}
+
+	return append([]engine.Event(nil), l.events...), nil
+}
+
+// Events returns the most recently loaded history.
+// Use ReadEvents to observe changes made through other handles or processes.
+func (l *Log) Events() []engine.Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]engine.Event(nil), l.events...)
+}
+
+// Close closes the underlying event log file.
+func (l *Log) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.file.Close()
+}

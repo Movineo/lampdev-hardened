@@ -1,0 +1,375 @@
+package branch
+
+import (
+	"os"
+	"os/exec"
+	"sync"
+	"testing"
+
+	"github.com/Movineo/forkstate/internal/engine"
+)
+
+func TestBranchesHaveIndependentExecution(t *testing.T) {
+	root := t.TempDir()
+	initial := engine.State{"balance": 1000}
+
+	a, err := Create(root, "experiment-a", "main", 5, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	b, err := Create(root, "experiment-b", "main", 5, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	if err := a.Append(engine.Event{
+		Type:  "add",
+		Key:   "balance",
+		Value: 500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.Append(engine.Event{
+		Type:  "subtract",
+		Key:   "balance",
+		Value: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stateA, err := a.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stateB, err := b.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if stateA["balance"] != 1500 {
+		t.Fatalf("branch A: expected 1500, got %d", stateA["balance"])
+	}
+
+	if stateB["balance"] != 700 {
+		t.Fatalf("branch B: expected 700, got %d", stateB["balance"])
+	}
+
+	if initial["balance"] != 1000 {
+		t.Fatal("original state was modified")
+	}
+}
+
+func TestBranchSurvivesReopening(t *testing.T) {
+	root := t.TempDir()
+
+	b, err := Create(root, "recovery-test", "main", 2, engine.State{
+		"balance": 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.Append(engine.Event{
+		Type:  "add",
+		Key:   "balance",
+		Value: 50,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(root, "recovery-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	state, err := reopened.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state["balance"] != 150 {
+		t.Fatalf("expected 150 after reopening, got %d", state["balance"])
+	}
+}
+
+func TestRejectsDuplicateBranch(t *testing.T) {
+	root := t.TempDir()
+
+	b, err := Create(root, "main", "", 0, engine.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+
+	_, err = Create(root, "main", "", 0, engine.State{})
+	if err == nil {
+		t.Fatal("expected duplicate branch error")
+	}
+}
+
+func TestRejectsInvalidBranchName(t *testing.T) {
+	_, err := Create(t.TempDir(), "../outside", "main", 0, engine.State{})
+	if err == nil {
+		t.Fatal("expected invalid branch name error")
+	}
+}
+
+func TestConcurrentAppends(t *testing.T) {
+	const workers = 32
+
+	b, err := Create(t.TempDir(), "concurrent-test", "", 0, engine.State{
+		"counter": 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			if err := b.Append(engine.Event{
+				Type:  "add",
+				Key:   "counter",
+				Value: 1,
+			}); err != nil {
+				errs <- err
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Errorf("concurrent append failed: %v", err)
+	}
+
+	events := b.Events()
+	if len(events) != workers {
+		t.Fatalf("expected %d events, got %d", workers, len(events))
+	}
+
+	for i, event := range events {
+		expected := uint64(i + 1)
+		if event.Sequence != expected {
+			t.Errorf("event %d: expected sequence %d, got %d",
+				i, expected, event.Sequence)
+		}
+	}
+
+	state, err := b.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state["counter"] != workers {
+		t.Fatalf("expected counter %d, got %d", workers, state["counter"])
+	}
+}
+
+func TestConcurrentAppendsAcrossHandles(t *testing.T) {
+	root := t.TempDir()
+
+	first, err := Create(root, "shared", "", 0, engine.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+
+	second, err := Open(root, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	const count = 40
+
+	errors := make(chan error, count)
+	var wg sync.WaitGroup
+
+	for i := 0; i < count; i++ {
+		target := first
+		if i%2 == 1 {
+			target = second
+		}
+
+		wg.Add(1)
+		go func(b *Branch) {
+			defer wg.Done()
+			errors <- b.Append(engine.Event{
+				Type:  "add",
+				Key:   "counter",
+				Value: 1,
+			})
+		}(target)
+	}
+
+	wg.Wait()
+	close(errors)
+
+	for err := range errors {
+		if err != nil {
+			t.Errorf("concurrent append failed: %v", err)
+		}
+	}
+
+	events, err := first.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(events) != count {
+		t.Fatalf("expected %d events, got %d", count, len(events))
+	}
+
+	for i, event := range events {
+		expected := uint64(i + 1)
+		if event.Sequence != expected {
+			t.Fatalf(
+				"event %d has sequence %d; expected %d",
+				i,
+				event.Sequence,
+				expected,
+			)
+		}
+	}
+
+	state, err := second.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state["counter"] != count {
+		t.Fatalf("expected counter %d, got %d", count, state["counter"])
+	}
+}
+
+func TestConcurrentAppendsAcrossProcesses(t *testing.T) {
+	root := t.TempDir()
+
+	b, err := Create(root, "shared", "", 0, engine.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const workersPerProcess = 30
+
+	commands := make([]*exec.Cmd, 0, 2)
+
+	for i := 0; i < 2; i++ {
+		cmd := exec.Command(
+			os.Args[0],
+			"-test.run=^TestProcessAppendHelper$",
+			"-test.count=1",
+		)
+
+		cmd.Env = append(os.Environ(),
+			"FORKSTATE_TEST_APPEND_ROOT="+root,
+			"FORKSTATE_TEST_APPEND_COUNT=30",
+		)
+
+		if err := cmd.Start(); err != nil {
+			for _, started := range commands {
+				_ = started.Process.Kill()
+				_ = started.Wait()
+			}
+			t.Fatalf("start subprocess: %v", err)
+		}
+
+		commands = append(commands, cmd)
+	}
+
+	for i, cmd := range commands {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("subprocess %d failed: %v", i, err)
+		}
+	}
+
+	reopened, err := Open(root, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	events, err := reopened.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const expectedEvents = 2 * workersPerProcess
+
+	if len(events) != expectedEvents {
+		t.Fatalf("expected %d events, got %d", expectedEvents, len(events))
+	}
+
+	for i, event := range events {
+		expected := uint64(i + 1)
+		if event.Sequence != expected {
+			t.Fatalf(
+				"event %d has sequence %d; expected %d",
+				i,
+				event.Sequence,
+				expected,
+			)
+		}
+	}
+
+	state, err := reopened.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state["counter"] != expectedEvents {
+		t.Fatalf(
+			"expected counter %d, got %d",
+			expectedEvents,
+			state["counter"],
+		)
+	}
+}
+
+// TestProcessAppendHelper is executed only by the subprocess test.
+func TestProcessAppendHelper(t *testing.T) {
+	root := os.Getenv("FORKSTATE_TEST_APPEND_ROOT")
+	if root == "" {
+		return
+	}
+
+	b, err := Open(root, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	const count = 30
+
+	for i := 0; i < count; i++ {
+		if err := b.Append(engine.Event{
+			Type:  "add",
+			Key:   "counter",
+			Value: 1,
+		}); err != nil {
+			t.Fatalf("append event %d: %v", i+1, err)
+		}
+	}
+}
