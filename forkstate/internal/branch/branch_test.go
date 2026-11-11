@@ -1,8 +1,10 @@
 package branch
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -468,5 +470,92 @@ func TestProcessAppendHelper(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("append event %d: %v", i+1, err)
 		}
+	}
+}
+
+func TestCreateCleansTemporaryDirectoryWhenSyncFails(t *testing.T) {
+	root := t.TempDir()
+	syncFailure := errors.New("injected directory sync failure")
+
+	b, err := createWithDirectorySync(
+		root,
+		"sync-failure",
+		"",
+		0,
+		engine.State{"balance": 100},
+		func(string) error {
+			return syncFailure
+		},
+	)
+
+	if b != nil {
+		_ = b.Close()
+		t.Fatal("expected no branch when temporary directory sync fails")
+	}
+	if !errors.Is(err, syncFailure) {
+		t.Fatalf("expected sync failure, got %v", err)
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected temporary directory cleanup, found: %v", entries)
+	}
+}
+
+func TestCreateReportsRootSyncFailureAfterPublication(t *testing.T) {
+	root := t.TempDir()
+	syncFailure := errors.New("injected root directory sync failure")
+	syncCalls := 0
+
+	b, err := createWithDirectorySync(
+		root,
+		"published-branch",
+		"",
+		0,
+		engine.State{"balance": 250},
+		func(path string) error {
+			syncCalls++
+			if syncCalls == 2 {
+				return syncFailure
+			}
+			return syncDirectory(path)
+		},
+	)
+
+	if b != nil {
+		_ = b.Close()
+		t.Fatal("expected no branch after root sync failure")
+	}
+	if !errors.Is(err, syncFailure) {
+		t.Fatalf("expected root sync failure, got %v", err)
+	}
+	if syncCalls != 2 {
+		t.Fatalf("expected 2 directory sync calls, got %d", syncCalls)
+	}
+
+	branchPath := filepath.Join(root, "published-branch")
+	info, err := os.Stat(branchPath)
+	if err != nil {
+		t.Fatalf("expected branch to remain published: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatal("published branch path is not a directory")
+	}
+
+	reopened, err := Open(root, "published-branch")
+	if err != nil {
+		t.Fatalf("published branch cannot be reopened: %v", err)
+	}
+	defer reopened.Close()
+
+	state, err := reopened.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["balance"] != 250 {
+		t.Fatalf("expected balance 250, got %d", state["balance"])
 	}
 }

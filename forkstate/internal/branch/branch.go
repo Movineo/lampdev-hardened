@@ -39,6 +39,19 @@ func Create(
 	forkSequence uint64,
 	baseState engine.State,
 ) (*Branch, error) {
+	return createWithDirectorySync(
+		root, name, parent, forkSequence, baseState, syncDirectory,
+	)
+}
+
+func createWithDirectorySync(
+	root string,
+	name string,
+	parent string,
+	forkSequence uint64,
+	baseState engine.State,
+	syncDir func(string) error,
+) (*Branch, error) {
 	if !validName.MatchString(name) {
 		return nil, fmt.Errorf("invalid branch name %q", name)
 	}
@@ -102,7 +115,7 @@ func Create(
 		)
 	}
 
-	if err := syncDirectory(temporary); err != nil {
+	if err := syncDir(temporary); err != nil {
 		return nil, fmt.Errorf("sync temporary branch directory: %w", err)
 	}
 
@@ -110,7 +123,7 @@ func Create(
 		return nil, fmt.Errorf("publish branch: %w", err)
 	}
 
-	if err := syncDirectory(root); err != nil {
+	if err := syncDir(root); err != nil {
 		return nil, fmt.Errorf("sync branch root after publication: %w", err)
 	}
 
