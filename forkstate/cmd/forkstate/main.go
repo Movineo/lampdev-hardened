@@ -43,7 +43,7 @@ func run(args []string) error {
 
 	case "branch":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: forkstate branch <create|list|show> ...")
+			return fmt.Errorf("usage: forkstate branch <create|fork|list|show> ...")
 		}
 
 		switch args[1] {
@@ -54,11 +54,17 @@ func run(args []string) error {
 			return createBranch(args[2], args[3])
 
 		case "fork":
-			if len(args) != 5 {
-				return fmt.Errorf("usage: forkstate branch fork <project> <source-branch> <new-branch>")
+			if len(args) == 5 {
+				return forkBranch(args[2], args[3], args[4])
 			}
-			return forkBranch(args[2], args[3], args[4])
-
+			if len(args) == 7 && args[5] == "--at" {
+				sequence, err := strconv.ParseUint(args[6], 10, 64)
+				if err != nil {
+					return fmt.Errorf("invalid fork sequence %q: expected a non-negative integer", args[6])
+				}
+				return forkBranchAt(args[2], args[3], args[4], &sequence)
+			}
+			return fmt.Errorf("usage: forkstate branch fork <project> <source-branch> <new-branch> [--at <sequence>]")
 		case "list":
 			if len(args) != 3 {
 				return fmt.Errorf("usage: forkstate branch list <project>")
@@ -160,6 +166,10 @@ func createBranch(project, name string) error {
 }
 
 func forkBranch(project, sourceName, newName string) error {
+	return forkBranchAt(project, sourceName, newName, nil)
+}
+
+func forkBranchAt(project, sourceName, newName string, requestedSequence *uint64) error {
 	root := branchRoot(project)
 
 	source, err := branch.Open(root, sourceName)
@@ -168,7 +178,15 @@ func forkBranch(project, sourceName, newName string) error {
 	}
 	defer source.Close()
 
-	state, forkSequence, err := source.Snapshot()
+	var state engine.State
+	var forkSequence uint64
+
+	if requestedSequence == nil {
+		state, forkSequence, err = source.Snapshot()
+	} else {
+		forkSequence = *requestedSequence
+		state, err = source.SnapshotAt(forkSequence)
+	}
 	if err != nil {
 		return fmt.Errorf("snapshot source branch %q: %w", sourceName, err)
 	}
@@ -374,6 +392,7 @@ func printUsage() {
 	fmt.Println("  forkstate event append <project> <branch> <type> <key> <value>")
 	fmt.Println("  forkstate branch create <project> <name>")
 	fmt.Println("  forkstate branch fork <project> <source-branch> <new-branch>")
+	fmt.Println("  forkstate branch fork <project> <source-branch> <new-branch> --at <sequence>")
 	fmt.Println("  forkstate branch list <project>")
 	fmt.Println("  forkstate branch show <project> <branch>")
 	fmt.Println("  forkstate log <project> <branch>")

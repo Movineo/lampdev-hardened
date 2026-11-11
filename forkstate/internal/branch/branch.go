@@ -206,6 +206,25 @@ func (b *Branch) Snapshot() (engine.State, uint64, error) {
 	return state, uint64(len(events)), nil
 }
 
+// SnapshotAt reconstructs the branch state immediately after a local event
+// sequence. Sequence zero represents the branch's initial base state.
+func (b *Branch) SnapshotAt(sequence uint64) (engine.State, error) {
+	events, err := b.ReadEvents()
+	if err != nil {
+		return nil, err
+	}
+
+	if sequence > uint64(len(events)) {
+		return nil, fmt.Errorf(
+			"requested sequence %d exceeds branch event count %d",
+			sequence,
+			len(events),
+		)
+	}
+
+	return engine.Replay(b.baseState, events[:int(sequence)])
+}
+
 // Append validates and persists an event as one serialized transaction.
 func (b *Branch) Append(event engine.Event) error {
 	b.mu.Lock()

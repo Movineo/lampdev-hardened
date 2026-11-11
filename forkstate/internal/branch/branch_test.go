@@ -618,3 +618,76 @@ func TestCreateReportsRootSyncFailureAfterPublication(t *testing.T) {
 		t.Fatalf("expected balance 250, got %d", state["balance"])
 	}
 }
+
+func TestBranchSnapshotAtHistoricalSequences(t *testing.T) {
+	b, err := Create(t.TempDir(), "historical", "", 0, engine.State{
+		"balance": 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	events := []engine.Event{
+		{Type: "add", Key: "balance", Value: 200},
+		{Type: "subtract", Key: "balance", Value: 50},
+		{Type: "add", Key: "balance", Value: 100},
+	}
+
+	for _, event := range events {
+		if err := b.Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name     string
+		sequence uint64
+		expected int64
+	}{
+		{"initial state", 0, 1000},
+		{"after first event", 1, 1200},
+		{"middle of history", 2, 1150},
+		{"latest state", 3, 1250},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state, err := b.SnapshotAt(tt.sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if state["balance"] != tt.expected {
+				t.Fatalf(
+					"expected balance %d at sequence %d, got %d",
+					tt.expected,
+					tt.sequence,
+					state["balance"],
+				)
+			}
+		})
+	}
+}
+
+func TestBranchSnapshotAtRejectsFutureSequence(t *testing.T) {
+	b, err := Create(t.TempDir(), "historical-future", "", 0, engine.State{
+		"balance": 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	if err := b.Append(engine.Event{
+		Type:  "add",
+		Key:   "balance",
+		Value: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.SnapshotAt(2); err == nil {
+		t.Fatal("expected an error for a sequence beyond the event history")
+	}
+}

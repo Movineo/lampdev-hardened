@@ -81,3 +81,115 @@ func TestBranchForkCommandCreatesMultiGenerationLineage(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoricalForkUsesSelectedSequenceAndIsolatesFromParent(t *testing.T) {
+	project := t.TempDir()
+
+	commands := [][]string{
+		{"init", project},
+		{"event", "append", project, "main", "set", "balance", "100"},
+		{"event", "append", project, "main", "add", "balance", "50"},
+		{"event", "append", project, "main", "add", "balance", "25"},
+		{"branch", "fork", project, "main", "historical", "--at", "1"},
+		{"event", "append", project, "main", "add", "balance", "100"},
+		{"event", "append", project, "historical", "add", "balance", "10"},
+	}
+
+	for _, args := range commands {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v): %v", args, err)
+		}
+	}
+
+	tests := []struct {
+		name         string
+		expected     int64
+		forkSequence uint64
+		localEvents  uint64
+	}{
+		{"main", 275, 0, 4},
+		{"historical", 110, 1, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := branch.Open(branchRoot(project), tt.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+
+			state, sequence, err := b.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if state["balance"] != tt.expected {
+				t.Errorf("balance: expected %d, got %d", tt.expected, state["balance"])
+			}
+
+			if sequence != tt.localEvents {
+				t.Errorf("local events: expected %d, got %d", tt.localEvents, sequence)
+			}
+
+			if b.Metadata().ForkSequence != tt.forkSequence {
+				t.Errorf(
+					"fork sequence: expected %d, got %d",
+					tt.forkSequence,
+					b.Metadata().ForkSequence,
+				)
+			}
+		})
+	}
+
+	historical, err := branch.Open(branchRoot(project), "historical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer historical.Close()
+
+	if historical.Metadata().Parent != "main" {
+		t.Fatalf("expected parent main, got %q", historical.Metadata().Parent)
+	}
+}
+
+func TestHistoricalForkRejectsSequenceBeyondHead(t *testing.T) {
+	project := t.TempDir()
+
+	commands := [][]string{
+		{"init", project},
+		{"event", "append", project, "main", "set", "balance", "100"},
+	}
+
+	for _, args := range commands {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v): %v", args, err)
+		}
+	}
+
+	err := run([]string{
+		"branch", "fork", project, "main", "invalid-fork", "--at", "2",
+	})
+	if err == nil {
+		t.Fatal("expected historical fork beyond head to fail")
+	}
+
+	if _, err := branch.Open(branchRoot(project), "invalid-fork"); err == nil {
+		t.Fatal("invalid historical fork unexpectedly created a branch")
+	}
+}
+
+func TestHistoricalForkRejectsInvalidSequence(t *testing.T) {
+	project := t.TempDir()
+
+	if err := run([]string{"init", project}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := run([]string{
+		"branch", "fork", project, "main", "invalid-fork", "--at", "abc",
+	})
+	if err == nil {
+		t.Fatal("expected invalid sequence to fail")
+	}
+}
