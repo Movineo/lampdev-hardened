@@ -53,6 +53,12 @@ func run(args []string) error {
 			}
 			return createBranch(args[2], args[3])
 
+		case "fork":
+			if len(args) != 5 {
+				return fmt.Errorf("usage: forkstate branch fork <project> <source-branch> <new-branch>")
+			}
+			return forkBranch(args[2], args[3], args[4])
+
 		case "list":
 			if len(args) != 3 {
 				return fmt.Errorf("usage: forkstate branch list <project>")
@@ -150,23 +156,27 @@ func appendEvent(project, branchName, eventType, key, rawValue string) error {
 }
 
 func createBranch(project, name string) error {
-	mainBranch, err := branch.Open(branchRoot(project), "main")
-	if err != nil {
-		return fmt.Errorf("open main branch: %w", err)
-	}
-	defer mainBranch.Close()
+	return forkBranch(project, "main", name)
+}
 
-	state, err := mainBranch.State()
-	if err != nil {
-		return fmt.Errorf("read main branch state: %w", err)
-	}
+func forkBranch(project, sourceName, newName string) error {
+	root := branchRoot(project)
 
-	forkSequence := uint64(len(mainBranch.Events()))
+	source, err := branch.Open(root, sourceName)
+	if err != nil {
+		return fmt.Errorf("open source branch %q: %w", sourceName, err)
+	}
+	defer source.Close()
+
+	state, forkSequence, err := source.Snapshot()
+	if err != nil {
+		return fmt.Errorf("snapshot source branch %q: %w", sourceName, err)
+	}
 
 	newBranch, err := branch.Create(
-		branchRoot(project),
-		name,
-		"main",
+		root,
+		newName,
+		sourceName,
 		forkSequence,
 		state,
 	)
@@ -175,8 +185,8 @@ func createBranch(project, name string) error {
 	}
 	defer newBranch.Close()
 
-	fmt.Printf("Created branch: %s\n", name)
-	fmt.Printf("Parent: main\n")
+	fmt.Printf("Created branch: %s\n", newName)
+	fmt.Printf("Parent: %s\n", sourceName)
 	fmt.Printf("Fork sequence: %d\n", forkSequence)
 
 	return nil
@@ -363,6 +373,7 @@ func printUsage() {
 	fmt.Println("  forkstate init <project>")
 	fmt.Println("  forkstate event append <project> <branch> <type> <key> <value>")
 	fmt.Println("  forkstate branch create <project> <name>")
+	fmt.Println("  forkstate branch fork <project> <source-branch> <new-branch>")
 	fmt.Println("  forkstate branch list <project>")
 	fmt.Println("  forkstate branch show <project> <branch>")
 	fmt.Println("  forkstate log <project> <branch>")

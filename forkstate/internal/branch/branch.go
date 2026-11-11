@@ -191,6 +191,21 @@ func (b *Branch) State() (engine.State, error) {
 	return engine.Replay(b.baseState, events)
 }
 
+// Snapshot returns the branch state and event count from the same event-log read.
+func (b *Branch) Snapshot() (engine.State, uint64, error) {
+	events, err := b.ReadEvents()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	state, err := engine.Replay(b.baseState, events)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return state, uint64(len(events)), nil
+}
+
 // Append validates and persists an event as one serialized transaction.
 func (b *Branch) Append(event engine.Event) error {
 	b.mu.Lock()

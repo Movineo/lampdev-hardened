@@ -66,6 +66,65 @@ func TestBranchesHaveIndependentExecution(t *testing.T) {
 	}
 }
 
+func TestBranchSnapshotReturnsConsistentStateAndSequence(t *testing.T) {
+	root := t.TempDir()
+
+	b, err := Create(root, "snapshot-test", "main", 3, engine.State{
+		"balance": 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	for _, event := range []engine.Event{
+		{Type: "add", Key: "balance", Value: 200},
+		{Type: "subtract", Key: "balance", Value: 50},
+	} {
+		if err := b.Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	snapshot, sequence, err := b.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if sequence != 2 {
+		t.Fatalf("expected snapshot sequence 2, got %d", sequence)
+	}
+
+	if snapshot["balance"] != 1150 {
+		t.Fatalf("expected snapshot balance 1150, got %d", snapshot["balance"])
+	}
+
+	if err := b.Append(engine.Event{
+		Type:  "add",
+		Key:   "balance",
+		Value: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if snapshot["balance"] != 1150 {
+		t.Fatalf("snapshot changed after subsequent append: got %d", snapshot["balance"])
+	}
+
+	current, currentSequence, err := b.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if currentSequence != 3 {
+		t.Fatalf("expected current sequence 3, got %d", currentSequence)
+	}
+
+	if current["balance"] != 1250 {
+		t.Fatalf("expected current balance 1250, got %d", current["balance"])
+	}
+}
+
 func TestBranchSurvivesReopening(t *testing.T) {
 	root := t.TempDir()
 
