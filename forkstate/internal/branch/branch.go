@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sync"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Movineo/forkstate/internal/engine"
 	"github.com/Movineo/forkstate/internal/store"
 )
@@ -53,12 +55,6 @@ func Create(
 
 	destination := filepath.Join(root, name)
 
-	if _, err := os.Stat(destination); err == nil {
-		return nil, fmt.Errorf("branch %q already exists", name)
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("check branch destination: %w", err)
-	}
-
 	temporary, err := os.MkdirTemp(root, ".branch-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temporary branch: %w", err)
@@ -89,7 +85,7 @@ func Create(
 		return nil, err
 	}
 
-	if err := os.Rename(temporary, destination); err != nil {
+	if err := unix.Renameat2(unix.AT_FDCWD, temporary, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE); err != nil {
 		return nil, fmt.Errorf("publish branch: %w", err)
 	}
 

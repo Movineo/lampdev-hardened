@@ -117,6 +117,103 @@ func TestRejectsDuplicateBranch(t *testing.T) {
 	}
 }
 
+func TestConcurrentBranchCreationRejectsDuplicates(t *testing.T) {
+	const workers = 16
+
+	root := t.TempDir()
+	start := make(chan struct{})
+	results := make(chan struct {
+		index  int
+		branch *Branch
+		err    error
+	}, workers)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+
+		go func(index int) {
+			defer wg.Done()
+			<-start
+
+			b, err := Create(
+				root,
+				"shared-branch",
+				"",
+				uint64(index),
+				engine.State{"creator": int64(index)},
+			)
+
+			results <- struct {
+				index  int
+				branch *Branch
+				err    error
+			}{index, b, err}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	successes := 0
+	var winnerIndex int
+	var winner *Branch
+
+	for result := range results {
+		if result.err != nil {
+			continue
+		}
+
+		successes++
+		winnerIndex = result.index
+		winner = result.branch
+	}
+
+	if successes != 1 {
+		t.Fatalf("expected exactly one successful creator, got %d", successes)
+	}
+	defer winner.Close()
+
+	reopened, err := Open(root, "shared-branch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	metadata := reopened.Metadata()
+	if metadata.ForkSequence != uint64(winnerIndex) {
+		t.Fatalf(
+			"branch was overwritten: expected fork sequence %d, got %d",
+			winnerIndex,
+			metadata.ForkSequence,
+		)
+	}
+
+	state, err := reopened.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state["creator"] != int64(winnerIndex) {
+		t.Fatalf(
+			"branch state was overwritten: expected creator %d, got %d",
+			winnerIndex,
+			state["creator"],
+		)
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 1 || entries[0].Name() != "shared-branch" {
+		t.Fatalf("unexpected branch root contents: %v", entries)
+	}
+}
+
 func TestRejectsInvalidBranchName(t *testing.T) {
 	_, err := Create(t.TempDir(), "../outside", "main", 0, engine.State{})
 	if err == nil {
