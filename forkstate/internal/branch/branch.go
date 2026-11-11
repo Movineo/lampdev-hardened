@@ -2,7 +2,9 @@ package branch
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,11 +84,34 @@ func Create(
 	}
 
 	if err := log.Close(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("close initial event log: %w", err)
+	}
+
+	eventFile, err := os.Open(filepath.Join(temporary, "events.jsonl"))
+	if err != nil {
+		return nil, fmt.Errorf("open initial event log for sync: %w", err)
+	}
+
+	syncErr := eventFile.Sync()
+	closeErr := eventFile.Close()
+
+	if syncErr != nil || closeErr != nil {
+		return nil, fmt.Errorf(
+			"sync initial event log: %w",
+			errors.Join(syncErr, closeErr),
+		)
+	}
+
+	if err := syncDirectory(temporary); err != nil {
+		return nil, fmt.Errorf("sync temporary branch directory: %w", err)
 	}
 
 	if err := unix.Renameat2(unix.AT_FDCWD, temporary, unix.AT_FDCWD, destination, unix.RENAME_NOREPLACE); err != nil {
 		return nil, fmt.Errorf("publish branch: %w", err)
+	}
+
+	if err := syncDirectory(root); err != nil {
+		return nil, fmt.Errorf("sync branch root after publication: %w", err)
 	}
 
 	return Open(root, name)
@@ -192,14 +217,59 @@ func (b *Branch) Close() error {
 	return b.log.Close()
 }
 
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open directory %s: %w", path, err)
+	}
+
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+
+	if syncErr != nil {
+		syncErr = fmt.Errorf("sync directory: %w", syncErr)
+	}
+	if closeErr != nil {
+		closeErr = fmt.Errorf("close directory: %w", closeErr)
+	}
+
+	if err := errors.Join(syncErr, closeErr); err != nil {
+		return fmt.Errorf("directory %s: %w", path, err)
+	}
+
+	return nil
+}
+
 func writeJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", filepath.Base(path), err)
 	}
 
-	if err := os.WriteFile(path, append(data, '\n'), 0644); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Base(path), err)
+	}
+
+	payload := append(data, '\n')
+	n, writeErr := file.Write(payload)
+	if writeErr == nil && n != len(payload) {
+		writeErr = io.ErrShortWrite
+	}
+	if writeErr != nil {
+		closeErr := file.Close()
+		return fmt.Errorf("write %s: %w",
+			filepath.Base(path), errors.Join(writeErr, closeErr))
+	}
+
+	if syncErr := file.Sync(); syncErr != nil {
+		closeErr := file.Close()
+		return fmt.Errorf("sync %s: %w",
+			filepath.Base(path), errors.Join(syncErr, closeErr))
+	}
+
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", filepath.Base(path), err)
 	}
 
 	return nil
