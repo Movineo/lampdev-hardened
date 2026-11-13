@@ -5,6 +5,8 @@ import (
 	"math"
 )
 
+const maxEventKeySize = 64 * 1024
+
 // State represents the application state managed by FORKSTATE.
 type State map[string]int64
 
@@ -20,6 +22,12 @@ type Event struct {
 func ValidateEvent(event Event) error {
 	if event.Key == "" {
 		return fmt.Errorf("event key cannot be empty")
+	}
+	if len(event.Key) > maxEventKeySize {
+		return fmt.Errorf(
+			"event key exceeds maximum size of %d bytes",
+			maxEventKeySize,
+		)
 	}
 
 	switch event.Type {

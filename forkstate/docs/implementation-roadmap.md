@@ -103,6 +103,10 @@ Dependencies: Milestones 1, 3, and 6.
 - Harden permissions and temporary files.
 - Document external side effects and replay idempotency requirements.
 
+Initial implementation: event keys are bounded at 64 KiB, event records at
+4 MiB, and replay has a bounded fuzz smoke test in CI. Filesystem boundary,
+import, log-size, and replay-budget controls remain.
+
 Exit criteria: filesystem boundary and resource exhaustion behavior are
 explicitly tested and documented.
 

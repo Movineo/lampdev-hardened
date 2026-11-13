@@ -137,3 +137,13 @@ func TestReplayRejectsInvalidEvent(t *testing.T) {
 		t.Fatal("expected invalid event error")
 	}
 }
+
+func TestApplyRejectsOversizedKey(t *testing.T) {
+	_, err := Apply(State{}, Event{
+		Type: "set",
+		Key:  string(make([]byte, maxEventKeySize+1)),
+	})
+	if err == nil {
+		t.Fatal("expected oversized key error")
+	}
+}
