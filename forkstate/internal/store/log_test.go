@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -42,6 +43,62 @@ func TestAppendAndReopenLog(t *testing.T) {
 
 	if !reflect.DeepEqual(reopened.Events(), events) {
 		t.Fatalf("recovered events differ: got %v, want %v", reopened.Events(), events)
+	}
+}
+
+func TestPersistsAndVerifiesHistoryHash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Append(engine.Event{Sequence: 1, Type: "set", Key: "value", Value: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.VerifyHistory(); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path + ".sha256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 65 {
+		t.Fatalf("history sidecar length = %d, want 65", len(data))
+	}
+}
+
+func TestHistoryVerificationDetectsTampering(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Append(engine.Event{Sequence: 1, Type: "set", Key: "value", Value: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := bytes.Replace(data, []byte(`"value":1`), []byte(`"value":2`), 1)
+	if err := os.WriteFile(path, tampered, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.VerifyHistory(); err == nil {
+		t.Fatal("expected tampered history verification to fail")
 	}
 }
 

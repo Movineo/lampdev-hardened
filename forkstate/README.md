@@ -40,6 +40,8 @@ Initial State
 - Ordered JSONL event persistence.
 - State reconstruction through replay.
 - SHA-256 state hashing.
+- Ordered SHA-256 history hashing with persisted sidecar verification.
+- Durable validated snapshots with replay fallback.
 - Independent execution branches.
 - Multi-generation branch forking.
 - Historical forking at a selected event sequence.
@@ -48,6 +50,7 @@ Initial State
 - File locking and concurrent append protection.
 - Strict event-record validation and canonical lock identity across symlink
   aliases.
+- Archive, safe leaf deletion, bounded export/import, and a public Go API.
 
 ## Requirements
 
@@ -85,6 +88,9 @@ go build -o forkstate ./cmd/forkstate
 ./forkstate state my-project alternative
 
 ./forkstate compare my-project main alternative
+
+./forkstate history hash my-project main
+./forkstate history verify my-project main
 ```
 
 ## Branch forking and promotion

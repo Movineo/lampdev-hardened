@@ -36,6 +36,38 @@ type Log struct {
 	syncFn  func() error
 }
 
+// VerifyHistory verifies the persisted sidecar history hash when present.
+// Existing logs created before sidecar hashes were introduced return an
+// explicit missing-integrity error.
+func (l *Log) VerifyHistory() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.closed {
+		return fmt.Errorf("event log is closed")
+	}
+	if err := l.acquireLock(); err != nil {
+		return fmt.Errorf("lock event log for history verification: %w", err)
+	}
+	defer func() {
+		_ = l.releaseLock()
+	}()
+
+	if err := l.openEventFile(); err != nil {
+		return err
+	}
+	defer func() {
+		if err := l.closeEventFile(); err != nil {
+			l.failed = true
+		}
+	}()
+	if err := l.load(); err != nil {
+		return err
+	}
+
+	return l.verifyPersistedHistoryHash()
+}
+
 // OpenLog opens an existing event log or creates a new one.
 func OpenLog(path string) (*Log, error) {
 	absolute, err := filepath.Abs(path)
@@ -344,6 +376,10 @@ func (l *Log) AppendPrepared(
 	}
 
 	l.events = append(l.events, event)
+	if err := l.persistHistoryHash(); err != nil {
+		l.failed = true
+		return event, fmt.Errorf("persist event history hash: %w", err)
+	}
 	return event, nil
 }
 
@@ -467,6 +503,11 @@ func (l *Log) ReplaceEvents(events []engine.Event) (retErr error) {
 		)
 	}
 
+	if err := l.persistHistoryHash(); err != nil {
+		l.failed = true
+		return fmt.Errorf("persist replacement history hash: %w", err)
+	}
+
 	return nil
 }
 
@@ -552,5 +593,80 @@ func (l *Log) Close() error {
 	}
 
 	l.lockFile = nil
+	return nil
+}
+
+func (l *Log) historyHashPath() string {
+	return l.path + ".sha256"
+}
+
+func (l *Log) persistHistoryHash() error {
+	historyHash, err := engine.HistoryHash(l.events)
+	if err != nil {
+		return err
+	}
+	data := []byte(historyHash + "\n")
+	directory := filepath.Dir(l.historyHashPath())
+	temporary, err := os.CreateTemp(directory, ".history-hash-*")
+	if err != nil {
+		return fmt.Errorf("create history hash: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	published := false
+	defer func() {
+		if !published {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+
+	if err := temporary.Chmod(0644); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("set history hash permissions: %w", err)
+	}
+	n, err := temporary.Write(data)
+	if err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("write history hash: %w", err)
+	}
+	if n != len(data) {
+		_ = temporary.Close()
+		return io.ErrShortWrite
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("sync history hash: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close history hash: %w", err)
+	}
+	if err := os.Rename(temporaryPath, l.historyHashPath()); err != nil {
+		return fmt.Errorf("publish history hash: %w", err)
+	}
+	published = true
+
+	directoryFile, err := os.Open(directory)
+	if err != nil {
+		return fmt.Errorf("open history hash directory: %w", err)
+	}
+	syncErr := directoryFile.Sync()
+	closeErr := directoryFile.Close()
+	if syncErr != nil || closeErr != nil {
+		return fmt.Errorf("sync history hash directory: %w", errors.Join(syncErr, closeErr))
+	}
+	return nil
+}
+
+func (l *Log) verifyPersistedHistoryHash() error {
+	data, err := os.ReadFile(l.historyHashPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("persisted history hash is missing")
+		}
+		return fmt.Errorf("read persisted history hash: %w", err)
+	}
+	expected := string(bytes.TrimSpace(data))
+	if err := engine.VerifyHistory(l.events, expected); err != nil {
+		return err
+	}
 	return nil
 }

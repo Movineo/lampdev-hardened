@@ -292,6 +292,14 @@ func (b *Branch) HistoryHash() (string, error) {
 	return b.inner.HistoryHash()
 }
 
+// VerifyHistory verifies the persisted ordered-history hash.
+func (b *Branch) VerifyHistory() error {
+	if b == nil || b.inner == nil {
+		return fmt.Errorf("branch is nil")
+	}
+	return b.inner.VerifyHistory()
+}
+
 // CreateSnapshot durably writes a validated checkpoint at sequence.
 func (b *Branch) CreateSnapshot(sequence uint64) (Snapshot, error) {
 	if b == nil || b.inner == nil {

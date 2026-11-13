@@ -201,6 +201,13 @@ func (b *Branch) HistoryHash() (string, error) {
 	return engine.HistoryHash(events)
 }
 
+// VerifyHistory verifies the persisted history hash sidecar.
+func (b *Branch) VerifyHistory() error {
+	return withLifecycleLock(b.root, b.metadata.Name, func() error {
+		return b.log.VerifyHistory()
+	})
+}
+
 func (b *Branch) State() (engine.State, error) {
 	events, err := b.ReadEvents()
 	if err != nil {

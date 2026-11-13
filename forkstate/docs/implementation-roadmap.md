@@ -30,6 +30,11 @@ Dependencies: Milestone 1.
 
 Exit criteria: state hash and history hash are distinct, documented concepts.
 
+Completed: canonical ordered history hashes are persisted beside event logs,
+updated after appends and atomic replacements, and checked explicitly through
+the Go API and CLI. Legacy logs remain readable and report a missing-integrity
+error when verification is requested.
+
 ## Milestone 3: Durable snapshots
 
 Dependencies: Milestones 1 and 2.
@@ -95,6 +100,9 @@ leaf-delete commands are also implemented with shared lifecycle locking.
 See `docs/branching.md` for the supported lifecycle semantics.
 Strict branch export/import is also available through the Go API and CLI,
 with bounded JSON input and atomic event publication.
+
+Rename, confirmation/dry-run, and machine-readable inspection remain
+unimplemented and are not advertised capabilities.
 
 Exit criteria: every advertised CLI command performs a real, tested operation.
 

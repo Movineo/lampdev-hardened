@@ -137,10 +137,13 @@ func run(args []string) error {
 		if len(args) == 4 && args[1] == "hash" {
 			return historyHash(args[2], args[3])
 		}
+		if len(args) == 4 && args[1] == "verify" {
+			return verifyPersistedHistory(args[2], args[3])
+		}
 		if len(args) == 5 && args[1] == "verify" {
 			return verifyHistory(args[2], args[3], args[4])
 		}
-		return fmt.Errorf("usage: forkstate history <hash|verify> <project> <branch> [hash]")
+		return fmt.Errorf("usage: forkstate history hash <project> <branch> | history verify <project> <branch> [hash]")
 
 	case "help", "--help", "-h":
 		printUsage()
@@ -487,6 +490,19 @@ func verifyHistory(project, name, expected string) error {
 		return fmt.Errorf("verify branch history: %w", err)
 	}
 	fmt.Printf("History verified: %s\n", name)
+	return nil
+}
+
+func verifyPersistedHistory(project, name string) error {
+	b, err := branch.Open(branchRoot(project), name)
+	if err != nil {
+		return fmt.Errorf("open branch %q: %w", name, err)
+	}
+	defer b.Close()
+	if err := b.VerifyHistory(); err != nil {
+		return fmt.Errorf("verify persisted branch history: %w", err)
+	}
+	fmt.Printf("Persisted history verified: %s\n", name)
 	return nil
 }
 

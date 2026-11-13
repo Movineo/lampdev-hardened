@@ -328,6 +328,9 @@ func TestHistoryHashAndVerifyCommands(t *testing.T) {
 	if err := run([]string{"history", "hash", project, "main"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := run([]string{"history", "verify", project, "main"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := run([]string{"history", "verify", project, "main", expected}); err != nil {
 		t.Fatal(err)
 	}

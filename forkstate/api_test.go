@@ -55,6 +55,9 @@ func TestPublicAPIProjectBranchLifecycle(t *testing.T) {
 	if len(historyHash) != 64 {
 		t.Fatalf("history hash length = %d, want 64", len(historyHash))
 	}
+	if err := branch.VerifyHistory(); err != nil {
+		t.Fatalf("verify persisted history: %v", err)
+	}
 
 	events, err := branch.Events()
 	if err != nil {

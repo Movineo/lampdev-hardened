@@ -199,6 +199,11 @@ func (tx *LogTransaction) Replace(log *Log, events []engine.Event) error {
 	log.events = append([]engine.Event(nil), events...)
 	tx.events[log] = append([]engine.Event(nil), events...)
 
+	if err := log.persistHistoryHash(); err != nil {
+		log.failed = true
+		return fmt.Errorf("persist replacement history hash: %w", err)
+	}
+
 	directoryFile, err := os.Open(directory)
 	if err != nil {
 		log.failed = true
