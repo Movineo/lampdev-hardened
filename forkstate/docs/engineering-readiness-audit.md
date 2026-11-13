@@ -11,6 +11,37 @@ well-suited to controlled local Linux use and has race-tested unit coverage.
 It remains pre-1.0 because crash/power-loss evidence, filesystem boundary
 hardening, resource budgets, licensing, and release artifacts are incomplete.
 
+## Commercial assessment
+
+This is meaningful technical work with a plausible commercial foundation, not
+a toy project. The strongest product thesis is a deterministic branching and
+replay engine for teams building simulations, workflow decision systems,
+financial scenario analysis, policy testing, or other stateful applications
+where explaining and comparing alternative histories has direct economic
+value.
+
+The current repository is still a runtime component and reference engine, not
+yet a commercial product. Its integer-map-only API, local-filesystem
+deployment model, Linux-only evidence, and lack of operational controls mean
+that a buyer cannot yet adopt it as a dependable platform for arbitrary
+production workloads. More storage features alone will not close that gap.
+
+Commercial viability depends on proving one narrow use case end to end:
+
+1. Select a design partner problem with expensive state transitions and a
+   measurable need for branching, replay, auditability, or what-if analysis.
+2. Provide an application-defined state-machine API and a production
+   deployment model, rather than requiring customers to fit integer maps.
+3. Demonstrate crash recovery, upgrade compatibility, security boundaries,
+   observability, backups, and performance under a representative workload.
+4. Package a supported release with licensing, versioning, documentation,
+   examples, and a support/compatibility policy.
+5. Validate willingness to pay before expanding into a general-purpose
+   execution platform.
+
+The project should be treated as a promising infrastructure core at
+pre-product-market-fit, not marketed as v1.0 or a general database yet.
+
 ## Implemented and tested
 
 - Deterministic replay with contiguous sequences and checked arithmetic.
