@@ -23,6 +23,36 @@ type Event struct {
 	Value    int64
 }
 
+// StateMachine applies application-defined events to application-defined
+// state. Apply must not mutate state that the caller may reuse.
+type StateMachine[S any, E any] interface {
+	InitialState() S
+	Apply(state S, event E) (S, error)
+}
+
+// Replay deterministically applies application-defined events in order.
+//
+// The machine owns state cloning and event semantics. This helper provides a
+// typed replay contract without coupling application state to the reference
+// integer-map storage format.
+func Replay[S any, E any](machine StateMachine[S, E], events []E) (S, error) {
+	if machine == nil {
+		var zero S
+		return zero, fmt.Errorf("state machine cannot be nil")
+	}
+
+	state := machine.InitialState()
+	for index, event := range events {
+		next, err := machine.Apply(state, event)
+		if err != nil {
+			var zero S
+			return zero, fmt.Errorf("event %d failed: %w", index+1, err)
+		}
+		state = next
+	}
+	return state, nil
+}
+
 // Metadata describes branch lineage.
 type Metadata struct {
 	Version      int

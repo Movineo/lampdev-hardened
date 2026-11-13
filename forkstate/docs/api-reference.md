@@ -36,8 +36,26 @@ comparison, history hashing, and close. Durable snapshots are available
 through `CreateSnapshot`, `ListSnapshots`, `VerifySnapshot`, and
 `ReconstructFromSnapshot`.
 
+Applications can use the typed generic replay helper with their own state and
+event types:
+
+```go
+type Machine struct{}
+
+func (Machine) InitialState() int { return 0 }
+func (Machine) Apply(state int, event int) (int, error) {
+	return state + event, nil
+}
+
+state, err := forkstate.Replay(Machine{}, []int{10, -3})
+```
+
+This generic API currently provides deterministic in-process replay only.
+Durable branching, snapshots, and transfer still use the validated integer-map
+reference storage format.
+
 Returned states, events, changes, and metadata are copies. Callers may mutate
 them without changing the runtime. Branch handles should be closed when no
 longer needed. The current API exposes the integer-map reference engine; a
-generic application-specific state-machine interface is not yet part of the
-stable API.
+generic application-specific state-machine interface is available for replay,
+but generic durable storage is not yet part of the stable API.

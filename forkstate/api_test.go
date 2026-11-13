@@ -7,6 +7,33 @@ import (
 	"github.com/Movineo/forkstate"
 )
 
+type walletMachine struct{}
+
+type walletEvent struct {
+	Amount int64
+}
+
+func (walletMachine) InitialState() int64 {
+	return 0
+}
+
+func (walletMachine) Apply(state int64, event walletEvent) (int64, error) {
+	return state + event.Amount, nil
+}
+
+func TestGenericReplay(t *testing.T) {
+	state, err := forkstate.Replay(walletMachine{}, []walletEvent{
+		{Amount: 100},
+		{Amount: -25},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != 75 {
+		t.Fatalf("replayed state = %d, want 75", state)
+	}
+}
+
 func TestPublicAPIProjectBranchLifecycle(t *testing.T) {
 	project, err := forkstate.CreateProject(t.TempDir())
 	if err != nil {

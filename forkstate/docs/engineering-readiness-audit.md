@@ -80,8 +80,8 @@ bash -n examples/banking/run.sh
   not hardened against adversarial concurrent mutation.
 - Replay/log byte, count, and time budgets are not yet configurable.
 - Metadata is not authenticated independently of the event history.
-- The public API intentionally supports only the integer-map reference engine;
-  generic application-defined state machines are out of scope.
+- Generic application-defined replay is available, but generic durable
+  branching/storage is not yet part of the stable API.
 - CLI exit codes are currently generic and inspection output is human-readable.
 - Branch rename, confirmation, dry-run, and machine-readable inspection are
   not implemented.
