@@ -71,8 +71,15 @@ Dependencies: Milestones 1-3.
 - Keep the integer-map engine as the reference implementation.
 - Add a separate-application example and API documentation.
 
-Exit criteria: an external Go module can open, append, replay, fork, compare,
-promote, snapshot, verify, and export/import without importing `internal`.
+Initial implementation: the root `github.com/Movineo/forkstate` package now
+supports project creation/opening, branch opening/forking, append, state and
+historical reconstruction, comparison, promotion, and history-hash access
+without exposing internal maps or packages. It also exposes durable snapshot
+creation, listing, verification, and replay fallback. See
+`docs/api-reference.md`.
+
+Exit criteria: an external Go module can also snapshot, verify, and
+export/import without importing `internal`.
 
 ## Milestone 6: Branch lifecycle and CLI
 

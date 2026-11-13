@@ -122,3 +122,4 @@ known limitations, and release blockers are recorded in:
 - [Durability and recovery](docs/durability.md)
 - [Determinism](docs/determinism.md)
 - [Security status](docs/security.md)
+- [Go API reference](docs/api-reference.md)
