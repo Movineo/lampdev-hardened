@@ -17,11 +17,20 @@ import (
 const maxEventSize = 4 * 1024 * 1024
 
 // Log stores an append-only sequence of execution events.
+//
+// The sidecar lock file has a stable inode. The event file is opened only
+// while that lock is held, allowing atomic replacement without leaving
+// existing Log handles attached to an obsolete event-file descriptor.
 type Log struct {
-	mu      sync.Mutex
-	file    *os.File
-	events  []engine.Event
-	failed  bool
+	mu       sync.Mutex
+	path     string
+	lockFile *os.File
+	file     *os.File
+	events   []engine.Event
+	failed   bool
+	closed   bool
+
+	// Optional failure-injection hooks used by tests.
 	writeFn func([]byte) (int, error)
 	syncFn  func() error
 }
@@ -32,44 +41,91 @@ func OpenLog(path string) (*Log, error) {
 		return nil, fmt.Errorf("create log directory: %w", err)
 	}
 
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
+	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0644)
 	if err != nil {
-		return nil, fmt.Errorf("open event log: %w", err)
+		return nil, fmt.Errorf("open event log lock: %w", err)
 	}
 
 	log := &Log{
-		file:    file,
-		events:  make([]engine.Event, 0),
-		writeFn: file.Write,
-		syncFn:  file.Sync,
+		path:     path,
+		lockFile: lockFile,
+		events:   make([]engine.Event, 0),
 	}
 
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		file.Close()
-		return nil, fmt.Errorf("lock event log: %w", err)
+	if err := log.acquireLock(); err != nil {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("lock event log during open: %w", err)
 	}
 
-	loadErr := log.load()
-	unlockErr := syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-
-	if loadErr != nil {
-		file.Close()
-		return nil, loadErr
+	eventFile, openErr := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
+	if openErr == nil {
+		log.file = eventFile
+		openErr = log.load()
 	}
-	if unlockErr != nil {
-		file.Close()
-		return nil, fmt.Errorf("unlock event log: %w", unlockErr)
+
+	var closeErr error
+	if eventFile != nil {
+		closeErr = eventFile.Close()
+		log.file = nil
+	}
+
+	unlockErr := log.releaseLock()
+
+	if err := errors.Join(openErr, closeErr, unlockErr); err != nil {
+		_ = lockFile.Close()
+		return nil, fmt.Errorf("initialize event log: %w", err)
 	}
 
 	return log, nil
 }
 
+func (l *Log) acquireLock() error {
+	if l.closed || l.lockFile == nil {
+		return fmt.Errorf("event log is closed")
+	}
+	return syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_EX)
+}
+
+func (l *Log) releaseLock() error {
+	if l.lockFile == nil {
+		return fmt.Errorf("event log lock is closed")
+	}
+	return syscall.Flock(int(l.lockFile.Fd()), syscall.LOCK_UN)
+}
+
+func (l *Log) openEventFile() error {
+	file, err := os.OpenFile(l.path, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return fmt.Errorf("open event log: %w", err)
+	}
+	l.file = file
+	return nil
+}
+
+func (l *Log) closeEventFile() error {
+	if l.file == nil {
+		return nil
+	}
+
+	file := l.file
+	l.file = nil
+
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close event log: %w", err)
+	}
+	return nil
+}
+
 // load replaces the in-memory history with the current file contents.
-// The caller must hold the Log mutex and an exclusive file lock.
+// The caller must hold the Log mutex and stable sidecar lock.
 //
 // A newline-terminated record is committed. An incomplete trailing record
 // is discarded, while malformed complete records remain fatal corruption.
 func (l *Log) load() error {
+	if l.file == nil {
+		return fmt.Errorf("event log file is not open")
+	}
+
 	if _, err := l.file.Seek(0, 0); err != nil {
 		return fmt.Errorf("rewind event log: %w", err)
 	}
@@ -95,8 +151,6 @@ func (l *Log) load() error {
 
 		if readErr == io.EOF {
 			if len(pending) > 0 {
-				// The final record has no terminating newline. Treat it as
-				// an interrupted append and discard only this trailing fragment.
 				if err := l.file.Truncate(validOffset); err != nil {
 					return fmt.Errorf("truncate incomplete trailing event: %w", err)
 				}
@@ -111,7 +165,6 @@ func (l *Log) load() error {
 			return fmt.Errorf("read event log: %w", readErr)
 		}
 
-		// ReadSlice returned a newline-terminated record.
 		record := pending[:len(pending)-1]
 		if len(record) > 0 && record[len(record)-1] == '\r' {
 			record = record[:len(record)-1]
@@ -149,6 +202,9 @@ func (l *Log) AppendPrepared(
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.closed {
+		return engine.Event{}, fmt.Errorf("event log is closed")
+	}
 	if l.failed {
 		return engine.Event{}, fmt.Errorf("event log is in a failed state; reopen it")
 	}
@@ -156,22 +212,31 @@ func (l *Log) AppendPrepared(
 		return engine.Event{}, fmt.Errorf("event preparation callback is nil")
 	}
 
-	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
+	if err := l.acquireLock(); err != nil {
 		return engine.Event{}, fmt.Errorf("lock event log for append: %w", err)
 	}
 
 	defer func() {
-		if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN); err != nil {
-			l.failed = true
-			unlockErr := fmt.Errorf("unlock event log after append: %w", err)
+		closeErr := l.closeEventFile()
+		unlockErr := l.releaseLock()
 
-			if retErr != nil {
-				retErr = errors.Join(retErr, unlockErr)
-			} else {
-				retErr = unlockErr
-			}
+		if closeErr != nil || unlockErr != nil {
+			l.failed = true
 		}
+
+		if closeErr != nil {
+			closeErr = fmt.Errorf("close event log after append: %w", closeErr)
+		}
+		if unlockErr != nil {
+			unlockErr = fmt.Errorf("unlock event log after append: %w", unlockErr)
+		}
+
+		retErr = errors.Join(retErr, closeErr, unlockErr)
 	}()
+
+	if err := l.openEventFile(); err != nil {
+		return engine.Event{}, err
+	}
 
 	if err := l.load(); err != nil {
 		return engine.Event{}, err
@@ -201,7 +266,12 @@ func (l *Log) AppendPrepared(
 		return engine.Event{}, fmt.Errorf("seek event log end: %w", err)
 	}
 
-	n, err := l.writeFn(data)
+	write := l.file.Write
+	if l.writeFn != nil {
+		write = l.writeFn
+	}
+
+	n, err := write(data)
 	if err != nil {
 		l.failed = true
 		return engine.Event{}, fmt.Errorf("write event: %w", err)
@@ -214,7 +284,12 @@ func (l *Log) AppendPrepared(
 			len(data),
 		)
 	}
-	if err := l.syncFn(); err != nil {
+
+	sync := l.file.Sync
+	if l.syncFn != nil {
+		sync = l.syncFn
+	}
+	if err := sync(); err != nil {
 		l.failed = true
 		return engine.Event{}, fmt.Errorf("sync event log: %w", err)
 	}
@@ -223,11 +298,138 @@ func (l *Log) AppendPrepared(
 	return event, nil
 }
 
+// ReplaceEvents atomically replaces the complete event history.
+//
+// The replacement is written and synced to a temporary file before rename.
+// The stable sidecar lock prevents other handles and processes from observing
+// or modifying the log during publication.
+func (l *Log) ReplaceEvents(events []engine.Event) (retErr error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.closed {
+		return fmt.Errorf("event log is closed")
+	}
+	if l.failed {
+		return fmt.Errorf("event log is in a failed state; reopen it")
+	}
+
+	for i, event := range events {
+		expected := uint64(i) + 1
+		if event.Sequence != expected {
+			return fmt.Errorf(
+				"invalid event sequence at index %d: expected %d, got %d",
+				i,
+				expected,
+				event.Sequence,
+			)
+		}
+	}
+
+	if err := l.acquireLock(); err != nil {
+		return fmt.Errorf("lock event log for replacement: %w", err)
+	}
+
+	defer func() {
+		if err := l.releaseLock(); err != nil {
+			l.failed = true
+			retErr = errors.Join(
+				retErr,
+				fmt.Errorf("unlock event log after replacement: %w", err),
+			)
+		}
+	}()
+
+	directory := filepath.Dir(l.path)
+
+	temporary, err := os.CreateTemp(directory, ".events-replacement-*")
+	if err != nil {
+		return fmt.Errorf("create replacement event log: %w", err)
+	}
+
+	temporaryPath := temporary.Name()
+	published := false
+
+	defer func() {
+		if !published {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+
+	if err := temporary.Chmod(0644); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("set replacement event log permissions: %w", err)
+	}
+
+	for _, event := range events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("encode replacement event: %w", err)
+		}
+
+		data = append(data, '\n')
+
+		n, err := temporary.Write(data)
+		if err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("write replacement event: %w", err)
+		}
+		if n != len(data) {
+			_ = temporary.Close()
+			return fmt.Errorf(
+				"incomplete replacement event write: wrote %d of %d bytes",
+				n,
+				len(data),
+			)
+		}
+	}
+
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("sync replacement event log: %w", err)
+	}
+
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close replacement event log: %w", err)
+	}
+
+	if err := os.Rename(temporaryPath, l.path); err != nil {
+		return fmt.Errorf("publish replacement event log: %w", err)
+	}
+	published = true
+
+	l.events = append([]engine.Event(nil), events...)
+
+	directoryFile, err := os.Open(directory)
+	if err != nil {
+		l.failed = true
+		return fmt.Errorf("open event log directory for sync: %w", err)
+	}
+
+	syncErr := directoryFile.Sync()
+	closeErr := directoryFile.Close()
+
+	if syncErr != nil || closeErr != nil {
+		l.failed = true
+		return fmt.Errorf(
+			"sync replacement event log directory: %w",
+			errors.Join(syncErr, closeErr),
+		)
+	}
+
+	return nil
+}
+
 // Append adds an event whose sequence must match the latest history.
 func (l *Log) Append(event engine.Event) error {
 	_, err := l.AppendPrepared(func(_ []engine.Event, next uint64) (engine.Event, error) {
 		if event.Sequence != next {
-			return engine.Event{}, fmt.Errorf("invalid event sequence: expected %d, got %d", next, event.Sequence)
+			return engine.Event{}, fmt.Errorf(
+				"invalid event sequence: expected %d, got %d",
+				next,
+				event.Sequence,
+			)
 		}
 		return event, nil
 	})
@@ -239,23 +441,36 @@ func (l *Log) ReadEvents() (events []engine.Event, retErr error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
+	if l.closed {
+		return nil, fmt.Errorf("event log is closed")
+	}
+
+	if err := l.acquireLock(); err != nil {
 		return nil, fmt.Errorf("lock event log for reading: %w", err)
 	}
 
 	defer func() {
-		if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN); err != nil {
+		closeErr := l.closeEventFile()
+		unlockErr := l.releaseLock()
+
+		if closeErr != nil || unlockErr != nil {
 			l.failed = true
 			events = nil
-
-			unlockErr := fmt.Errorf("unlock event log after reading: %w", err)
-			if retErr != nil {
-				retErr = errors.Join(retErr, unlockErr)
-			} else {
-				retErr = unlockErr
-			}
 		}
+
+		if closeErr != nil {
+			closeErr = fmt.Errorf("close event log after reading: %w", closeErr)
+		}
+		if unlockErr != nil {
+			unlockErr = fmt.Errorf("unlock event log after reading: %w", unlockErr)
+		}
+
+		retErr = errors.Join(retErr, closeErr, unlockErr)
 	}()
+
+	if err := l.openEventFile(); err != nil {
+		return nil, err
+	}
 
 	if err := l.load(); err != nil {
 		return nil, err
@@ -272,9 +487,21 @@ func (l *Log) Events() []engine.Event {
 	return append([]engine.Event(nil), l.events...)
 }
 
-// Close closes the underlying event log file.
+// Close closes the stable lock file.
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.file.Close()
+
+	if l.closed {
+		return nil
+	}
+
+	l.closed = true
+
+	if err := l.lockFile.Close(); err != nil {
+		return fmt.Errorf("close event log lock: %w", err)
+	}
+
+	l.lockFile = nil
+	return nil
 }

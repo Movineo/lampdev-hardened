@@ -355,3 +355,148 @@ func TestSyncFailureCanLeaveCompleteRecord(t *testing.T) {
 		t.Fatalf("recovered events = %v, want %v", got, want)
 	}
 }
+
+func TestOpenHandlesObserveAtomicEventLogReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	first, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+
+	second, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	original := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    100,
+	}
+	if err := first.Append(original); err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    250,
+	}
+
+	if err := first.ReplaceEvents([]engine.Event{replacement}); err != nil {
+		t.Fatalf("replace events: %v", err)
+	}
+
+	for name, log := range map[string]*Log{
+		"first handle":  first,
+		"second handle": second,
+	} {
+		events, err := log.ReadEvents()
+		if err != nil {
+			t.Fatalf("%s: read replacement: %v", name, err)
+		}
+
+		if !reflect.DeepEqual(events, []engine.Event{replacement}) {
+			t.Fatalf(
+				"%s observed %v; want replacement %v",
+				name,
+				events,
+				replacement,
+			)
+		}
+	}
+}
+
+func TestReplaceEventsWithEmptyHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	initial := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    100,
+	}
+	if err := log.Append(initial); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := log.ReplaceEvents(nil); err != nil {
+		t.Fatalf("replace with empty history: %v", err)
+	}
+
+	events, err := log.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected empty history, got %v", events)
+	}
+
+	next := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    200,
+	}
+	if err := log.Append(next); err != nil {
+		t.Fatalf("append after empty replacement: %v", err)
+	}
+
+	events, err = log.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(events, []engine.Event{next}) {
+		t.Fatalf("unexpected history after append: %v", events)
+	}
+}
+
+func TestReplaceEventsRejectsInvalidSequence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	log, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	original := engine.Event{
+		Sequence: 1,
+		Type:     "set",
+		Key:      "balance",
+		Value:    100,
+	}
+	if err := log.Append(original); err != nil {
+		t.Fatal(err)
+	}
+
+	invalid := engine.Event{
+		Sequence: 2,
+		Type:     "set",
+		Key:      "balance",
+		Value:    250,
+	}
+
+	if err := log.ReplaceEvents([]engine.Event{invalid}); err == nil {
+		t.Fatal("expected invalid sequence error")
+	}
+
+	events, err := log.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(events, []engine.Event{original}) {
+		t.Fatalf("invalid replacement changed history: %v", events)
+	}
+}

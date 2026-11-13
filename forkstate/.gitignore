@@ -1,0 +1,9 @@
+# FORKSTATE runtime data
+.forkstate/
+banking-demo/
+
+# Local compiled executable
+/forkstate
+
+# Temporary build output
+/bin/

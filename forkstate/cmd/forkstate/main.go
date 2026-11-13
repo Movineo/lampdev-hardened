@@ -43,7 +43,7 @@ func run(args []string) error {
 
 	case "branch":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: forkstate branch <create|fork|list|show> ...")
+			return fmt.Errorf("usage: forkstate branch <create|fork|list|show|promote> ...")
 		}
 
 		switch args[1] {
@@ -65,6 +65,12 @@ func run(args []string) error {
 				return forkBranchAt(args[2], args[3], args[4], &sequence)
 			}
 			return fmt.Errorf("usage: forkstate branch fork <project> <source-branch> <new-branch> [--at <sequence>]")
+		case "promote":
+			if len(args) != 5 {
+				return fmt.Errorf("usage: forkstate branch promote <project> <parent-branch> <child-branch>")
+			}
+			return promoteBranch(args[2], args[3], args[4])
+
 		case "list":
 			if len(args) != 3 {
 				return fmt.Errorf("usage: forkstate branch list <project>")
@@ -207,6 +213,29 @@ func forkBranchAt(project, sourceName, newName string, requestedSequence *uint64
 	fmt.Printf("Parent: %s\n", sourceName)
 	fmt.Printf("Fork sequence: %d\n", forkSequence)
 
+	return nil
+}
+
+func promoteBranch(project, parentName, childName string) error {
+	root := branchRoot(project)
+
+	parent, err := branch.Open(root, parentName)
+	if err != nil {
+		return fmt.Errorf("open parent branch %q: %w", parentName, err)
+	}
+	defer parent.Close()
+
+	child, err := branch.Open(root, childName)
+	if err != nil {
+		return fmt.Errorf("open child branch %q: %w", childName, err)
+	}
+	defer child.Close()
+
+	if err := branch.Promote(parent, child); err != nil {
+		return fmt.Errorf("promote branch %q into %q: %w", childName, parentName, err)
+	}
+
+	fmt.Printf("Promoted branch %s into %s\n", childName, parentName)
 	return nil
 }
 
@@ -395,6 +424,7 @@ func printUsage() {
 	fmt.Println("  forkstate branch fork <project> <source-branch> <new-branch> --at <sequence>")
 	fmt.Println("  forkstate branch list <project>")
 	fmt.Println("  forkstate branch show <project> <branch>")
+	fmt.Println("  forkstate branch promote <project> <parent-branch> <child-branch>")
 	fmt.Println("  forkstate log <project> <branch>")
 	fmt.Println("  forkstate state <project> <branch>")
 	fmt.Println("  forkstate compare <project> <branch-a> <branch-b>")

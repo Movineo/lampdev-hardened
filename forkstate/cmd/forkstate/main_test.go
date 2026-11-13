@@ -193,3 +193,108 @@ func TestHistoricalForkRejectsInvalidSequence(t *testing.T) {
 		t.Fatal("expected invalid sequence to fail")
 	}
 }
+
+func TestBranchPromoteCommand(t *testing.T) {
+	project := t.TempDir()
+
+	commands := [][]string{
+		{"init", project},
+		{"event", "append", project, "main", "set", "balance", "1000"},
+		{"branch", "fork", project, "main", "experiment"},
+		{"event", "append", project, "experiment", "add", "balance", "250"},
+		{"branch", "promote", project, "main", "experiment"},
+	}
+
+	for _, args := range commands {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v): %v", args, err)
+		}
+	}
+
+	parent, err := branch.Open(branchRoot(project), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+
+	parentState, parentSequence, err := parent.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if parentState["balance"] != 1250 {
+		t.Fatalf("parent balance = %d, want 1250", parentState["balance"])
+	}
+	if parentSequence != 2 {
+		t.Fatalf("parent event count = %d, want 2", parentSequence)
+	}
+
+	child, err := branch.Open(branchRoot(project), "experiment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+
+	childState, childSequence, err := child.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if childState["balance"] != 1250 || childSequence != 1 {
+		t.Fatalf("child changed after promotion: state=%v sequence=%d",
+			childState, childSequence)
+	}
+}
+
+func TestBranchPromoteCommandRejectsStaleParent(t *testing.T) {
+	project := t.TempDir()
+
+	commands := [][]string{
+		{"init", project},
+		{"event", "append", project, "main", "set", "balance", "100"},
+		{"branch", "fork", project, "main", "experiment"},
+		{"event", "append", project, "main", "add", "balance", "10"},
+		{"event", "append", project, "experiment", "add", "balance", "20"},
+	}
+
+	for _, args := range commands {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v): %v", args, err)
+		}
+	}
+
+	err := run([]string{
+		"branch", "promote", project, "main", "experiment",
+	})
+	if err == nil {
+		t.Fatal("expected stale parent promotion to fail")
+	}
+
+	parent, err := branch.Open(branchRoot(project), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+
+	state, sequence, err := parent.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["balance"] != 110 || sequence != 2 {
+		t.Fatalf("parent changed after rejected promotion: state=%v sequence=%d",
+			state, sequence)
+	}
+}
+
+func TestBranchPromoteCommandRejectsInvalidArguments(t *testing.T) {
+	project := t.TempDir()
+
+	if err := run([]string{"init", project}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := run([]string{"branch", "promote", project, "main"})
+	if err == nil {
+		t.Fatal("expected invalid promotion arguments to fail")
+	}
+}
