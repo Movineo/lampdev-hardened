@@ -182,6 +182,16 @@ func (b *Branch) ReadEvents() ([]engine.Event, error) {
 	return b.log.ReadEvents()
 }
 
+// HistoryHash returns the current ordered event-history hash.
+func (b *Branch) HistoryHash() (string, error) {
+	events, err := b.ReadEvents()
+	if err != nil {
+		return "", err
+	}
+
+	return engine.HistoryHash(events)
+}
+
 func (b *Branch) State() (engine.State, error) {
 	events, err := b.ReadEvents()
 	if err != nil {

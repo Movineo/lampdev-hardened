@@ -2,6 +2,7 @@ package store
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,17 +38,28 @@ type Log struct {
 
 // OpenLog opens an existing event log or creates a new one.
 func OpenLog(path string) (*Log, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve event log path: %w", err)
+	}
+	absolute = filepath.Clean(absolute)
+
+	if err := os.MkdirAll(filepath.Dir(absolute), 0755); err != nil {
 		return nil, fmt.Errorf("create log directory: %w", err)
 	}
 
-	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0644)
+	canonical, err := canonicalPath(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize event log path: %w", err)
+	}
+
+	lockFile, err := os.OpenFile(canonical+".lock", os.O_CREATE|os.O_RDWR, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("open event log lock: %w", err)
 	}
 
 	log := &Log{
-		path:     path,
+		path:     canonical,
 		lockFile: lockFile,
 		events:   make([]engine.Event, 0),
 	}
@@ -57,7 +69,7 @@ func OpenLog(path string) (*Log, error) {
 		return nil, fmt.Errorf("lock event log during open: %w", err)
 	}
 
-	eventFile, openErr := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
+	eventFile, openErr := os.OpenFile(canonical, os.O_CREATE|os.O_RDWR, 0644)
 	if openErr == nil {
 		log.file = eventFile
 		openErr = log.load()
@@ -170,8 +182,8 @@ func (l *Log) load() error {
 			record = record[:len(record)-1]
 		}
 
-		var event engine.Event
-		if err := json.Unmarshal(record, &event); err != nil {
+		event, err := decodeEvent(record)
+		if err != nil {
 			return fmt.Errorf("corrupted event log at sequence %d: %w", expected, err)
 		}
 
@@ -192,6 +204,43 @@ func (l *Log) load() error {
 
 	l.events = events
 	return nil
+}
+
+func decodeEvent(record []byte) (engine.Event, error) {
+	decoder := json.NewDecoder(bytes.NewReader(record))
+	decoder.DisallowUnknownFields()
+
+	var event engine.Event
+	if err := decoder.Decode(&event); err != nil {
+		return engine.Event{}, err
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return engine.Event{}, fmt.Errorf("multiple JSON values in event record")
+		}
+		return engine.Event{}, err
+	}
+
+	return event, nil
+}
+
+func canonicalPath(path string) (string, error) {
+	directory := filepath.Dir(path)
+	canonicalDirectory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return "", fmt.Errorf("resolve event log directory: %w", err)
+	}
+
+	canonical := filepath.Join(canonicalDirectory, filepath.Base(path))
+	if resolved, err := filepath.EvalSymlinks(canonical); err == nil {
+		return filepath.Clean(resolved), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("resolve event log: %w", err)
+	}
+
+	return filepath.Clean(canonical), nil
 }
 
 // AppendPrepared serializes event preparation and durable append.

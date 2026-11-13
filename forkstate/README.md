@@ -46,6 +46,8 @@ Initial State
 - Atomic promotion of eligible child branches into their parent.
 - State comparison and difference reporting.
 - File locking and concurrent append protection.
+- Strict event-record validation and canonical lock identity across symlink
+  aliases.
 
 ## Requirements
 
@@ -108,3 +110,15 @@ It is an execution-runtime foundation, not yet a general-purpose snapshotting
 system for arbitrary operating-system processes.
 
 See the examples and source code for the current implementation boundaries.
+
+## Engineering status
+
+FORKSTATE is currently pre-1.0. The implemented local-filesystem guarantees,
+known limitations, and release blockers are recorded in:
+
+- [Engineering readiness audit](docs/engineering-readiness-audit.md)
+- [Implementation roadmap](docs/implementation-roadmap.md)
+- [Storage format](docs/storage-format.md)
+- [Durability and recovery](docs/durability.md)
+- [Determinism](docs/determinism.md)
+- [Security status](docs/security.md)

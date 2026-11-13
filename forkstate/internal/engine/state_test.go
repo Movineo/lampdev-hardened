@@ -128,3 +128,12 @@ func TestApplyRejectsUnknownOperation(t *testing.T) {
 		t.Fatal("expected unsupported event error")
 	}
 }
+
+func TestReplayRejectsInvalidEvent(t *testing.T) {
+	_, err := Replay(State{}, []Event{
+		{Sequence: 1, Type: "set", Key: ""},
+	})
+	if err == nil {
+		t.Fatal("expected invalid event error")
+	}
+}

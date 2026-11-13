@@ -16,6 +16,20 @@ type Event struct {
 	Value    int64  `json:"value"`
 }
 
+// ValidateEvent checks the structural validity of an event without applying it.
+func ValidateEvent(event Event) error {
+	if event.Key == "" {
+		return fmt.Errorf("event key cannot be empty")
+	}
+
+	switch event.Type {
+	case "set", "add", "subtract":
+		return nil
+	default:
+		return fmt.Errorf("unsupported event type %q", event.Type)
+	}
+}
+
 // Clone returns an independent copy of a state.
 func (s State) Clone() State {
 	clone := make(State, len(s))
@@ -29,8 +43,8 @@ func (s State) Clone() State {
 
 // Apply applies one event without modifying the original state.
 func Apply(state State, event Event) (State, error) {
-	if event.Key == "" {
-		return nil, fmt.Errorf("event key cannot be empty")
+	if err := ValidateEvent(event); err != nil {
+		return nil, err
 	}
 
 	next := state.Clone()
@@ -87,6 +101,10 @@ func Replay(initial State, events []Event) (State, error) {
 				expected,
 				event.Sequence,
 			)
+		}
+
+		if err := ValidateEvent(event); err != nil {
+			return nil, fmt.Errorf("event %d is invalid: %w", event.Sequence, err)
 		}
 
 		next, err := Apply(current, event)

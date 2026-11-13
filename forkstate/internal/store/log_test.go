@@ -77,6 +77,64 @@ func TestRejectsCorruptedLog(t *testing.T) {
 	}
 }
 
+func TestRejectsUnknownEventFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+
+	if err := os.WriteFile(path, []byte(
+		`{"sequence":1,"type":"set","key":"balance","value":100,"extra":true}`+"\n",
+	), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := OpenLog(path)
+	if err == nil {
+		t.Fatal("expected unknown event field to be rejected")
+	}
+}
+
+func TestSymlinkAliasesShareCanonicalLock(t *testing.T) {
+	root := t.TempDir()
+	realDirectory := filepath.Join(root, "real")
+	aliasDirectory := filepath.Join(root, "alias")
+	if err := os.Mkdir(realDirectory, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDirectory, aliasDirectory); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	first, err := OpenLog(filepath.Join(realDirectory, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+
+	second, err := OpenLog(filepath.Join(aliasDirectory, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	if first.path != second.path {
+		t.Fatalf("canonical paths differ: %q and %q", first.path, second.path)
+	}
+
+	if err := first.Append(engine.Event{Sequence: 1, Type: "set", Key: "balance", Value: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Append(engine.Event{Sequence: 2, Type: "add", Key: "balance", Value: 50}); err != nil {
+		t.Fatal(err)
+	}
+
+	events, err := first.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected two events through aliased handles, got %d", len(events))
+	}
+}
+
 func TestAppendContinuesExistingSequence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 
