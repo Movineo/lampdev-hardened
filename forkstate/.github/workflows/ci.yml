@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "30 2 * * 1"
 
 permissions:
   contents: read
@@ -21,6 +23,7 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: git diff --check
       - run: bash -n examples/banking/run.sh
+      - run: go test ./internal/engine -run=^$ -bench='BenchmarkReplay(1K|10K)$' -benchtime=1x -count=1
 
   fuzz-smoke:
     runs-on: ubuntu-latest
