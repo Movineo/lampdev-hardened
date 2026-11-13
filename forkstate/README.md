@@ -124,3 +124,4 @@ known limitations, and release blockers are recorded in:
 - [Security status](docs/security.md)
 - [Go API reference](docs/api-reference.md)
 - [Branch lifecycle](docs/branching.md)
+- [Compatibility and transfer](docs/compatibility.md)

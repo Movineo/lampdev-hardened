@@ -83,6 +83,22 @@ func run(args []string) error {
 			}
 			return deleteBranch(args[2], args[3])
 
+		case "export":
+			if len(args) != 5 {
+				return fmt.Errorf("usage: forkstate branch export <project> <branch> <archive>")
+			}
+			return exportBranch(args[2], args[3], args[4])
+
+		case "import":
+			if len(args) != 4 && len(args) != 5 {
+				return fmt.Errorf("usage: forkstate branch import <project> <archive> [name]")
+			}
+			name := ""
+			if len(args) == 5 {
+				name = args[4]
+			}
+			return importBranch(args[2], args[3], name)
+
 		case "list":
 			if len(args) != 3 {
 				return fmt.Errorf("usage: forkstate branch list <project>")
@@ -273,6 +289,24 @@ func deleteBranch(project, name string) error {
 		return fmt.Errorf("delete branch %q: %w", name, err)
 	}
 	fmt.Printf("Deleted branch: %s\n", name)
+	return nil
+}
+
+func exportBranch(project, name, archive string) error {
+	if err := branch.Export(branchRoot(project), name, archive); err != nil {
+		return fmt.Errorf("export branch %q: %w", name, err)
+	}
+	fmt.Printf("Exported branch %s to %s\n", name, archive)
+	return nil
+}
+
+func importBranch(project, archive, name string) error {
+	imported, err := branch.Import(branchRoot(project), archive, name)
+	if err != nil {
+		return fmt.Errorf("import branch: %w", err)
+	}
+	defer imported.Close()
+	fmt.Printf("Imported branch: %s\n", imported.Metadata().Name)
 	return nil
 }
 
@@ -502,6 +536,8 @@ func printUsage() {
 	fmt.Println("  forkstate branch promote <project> <parent-branch> <child-branch>")
 	fmt.Println("  forkstate branch archive <project> <branch>")
 	fmt.Println("  forkstate branch delete <project> <branch>")
+	fmt.Println("  forkstate branch export <project> <branch> <archive>")
+	fmt.Println("  forkstate branch import <project> <archive> [name]")
 	fmt.Println("  forkstate log <project> <branch>")
 	fmt.Println("  forkstate state <project> <branch>")
 	fmt.Println("  forkstate compare <project> <branch-a> <branch-b>")

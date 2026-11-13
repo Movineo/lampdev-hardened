@@ -195,6 +195,27 @@ func (p *Project) Delete(name string) error {
 	return branch.Delete(p.branchRoot(), name)
 }
 
+// Export writes a self-contained branch archive.
+func (b *Branch) Export(path string) error {
+	if b == nil || b.inner == nil {
+		return fmt.Errorf("branch is nil")
+	}
+	return branch.Export(b.project.branchRoot(), b.inner.Metadata().Name, path)
+}
+
+// Import creates a branch from an archive. An empty name preserves the
+// archived branch name.
+func (p *Project) Import(path, name string) (*Branch, error) {
+	if p == nil {
+		return nil, fmt.Errorf("project cannot be nil")
+	}
+	created, err := branch.Import(p.branchRoot(), path, name)
+	if err != nil {
+		return nil, err
+	}
+	return &Branch{project: p, inner: created}, nil
+}
+
 func (p *Project) branchRoot() string {
 	return filepath.Join(p.root, ".forkstate", "branches")
 }

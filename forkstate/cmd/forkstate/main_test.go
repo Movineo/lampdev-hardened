@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/Movineo/forkstate/internal/branch"
@@ -361,5 +362,33 @@ func TestBranchArchiveAndDeleteCommands(t *testing.T) {
 	}
 	if _, err := branch.Open(branchRoot(project), "temporary"); err == nil {
 		t.Fatal("deleted branch still opens")
+	}
+}
+
+func TestBranchExportAndImportCommands(t *testing.T) {
+	project := t.TempDir()
+	archive := filepath.Join(t.TempDir(), "branch.json")
+	for _, args := range [][]string{
+		{"init", project},
+		{"event", "append", project, "main", "set", "value", "7"},
+		{"branch", "export", project, "main", archive},
+		{"branch", "import", project, archive, "restored"},
+	} {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v): %v", args, err)
+		}
+	}
+
+	restored, err := branch.Open(branchRoot(project), "restored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	state, err := restored.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state["value"] != 7 {
+		t.Fatalf("restored value = %d, want 7", state["value"])
 	}
 }
