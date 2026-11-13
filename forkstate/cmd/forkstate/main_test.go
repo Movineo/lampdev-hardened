@@ -334,3 +334,32 @@ func TestHistoryHashAndVerifyCommands(t *testing.T) {
 		t.Fatal("expected invalid history hash to fail")
 	}
 }
+
+func TestBranchArchiveAndDeleteCommands(t *testing.T) {
+	project := t.TempDir()
+	for _, args := range [][]string{
+		{"init", project},
+		{"branch", "fork", project, "main", "temporary"},
+		{"branch", "archive", project, "temporary"},
+	} {
+		if err := run(args); err != nil {
+			t.Fatalf("run(%v): %v", args, err)
+		}
+	}
+
+	archived, err := branch.Open(branchRoot(project), "temporary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !archived.Metadata().Archived {
+		t.Fatal("expected branch to be archived")
+	}
+	archived.Close()
+
+	if err := run([]string{"branch", "delete", project, "temporary"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := branch.Open(branchRoot(project), "temporary"); err == nil {
+		t.Fatal("deleted branch still opens")
+	}
+}

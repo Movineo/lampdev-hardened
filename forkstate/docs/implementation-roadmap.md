@@ -90,7 +90,9 @@ Dependencies: Milestones 3-5.
 - Define stable exit codes, confirmation, dry-run, and path validation.
 
 Initial implementation: `history hash` and `history verify` now expose the
-implemented ordered-history integrity functions.
+implemented ordered-history integrity functions. Branch archive and safe
+leaf-delete commands are also implemented with shared lifecycle locking.
+See `docs/branching.md` for the supported lifecycle semantics.
 
 Exit criteria: every advertised CLI command performs a real, tested operation.
 

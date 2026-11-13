@@ -28,66 +28,68 @@ func Promote(parent, child *Branch) error {
 		)
 	}
 
-	return store.WithLogs([]*store.Log{parent.log, child.log}, func(tx *store.LogTransaction) error {
-		parentEvents, err := tx.Read(parent.log)
-		if err != nil {
-			return fmt.Errorf("read parent history: %w", err)
-		}
+	return withLifecycleLocks([]*Branch{parent, child}, func() error {
+		return store.WithLogs([]*store.Log{parent.log, child.log}, func(tx *store.LogTransaction) error {
+			parentEvents, err := tx.Read(parent.log)
+			if err != nil {
+				return fmt.Errorf("read parent history: %w", err)
+			}
 
-		childEvents, err := tx.Read(child.log)
-		if err != nil {
-			return fmt.Errorf("read child history: %w", err)
-		}
+			childEvents, err := tx.Read(child.log)
+			if err != nil {
+				return fmt.Errorf("read child history: %w", err)
+			}
 
-		if child.metadata.ForkSequence != uint64(len(parentEvents)) {
-			return fmt.Errorf(
-				"cannot promote stale branch %q: fork sequence is %d, parent head is %d",
-				child.metadata.Name,
-				child.metadata.ForkSequence,
-				len(parentEvents),
-			)
-		}
+			if child.metadata.ForkSequence != uint64(len(parentEvents)) {
+				return fmt.Errorf(
+					"cannot promote stale branch %q: fork sequence is %d, parent head is %d",
+					child.metadata.Name,
+					child.metadata.ForkSequence,
+					len(parentEvents),
+				)
+			}
 
-		parentState, err := engine.Replay(parent.baseState, parentEvents)
-		if err != nil {
-			return fmt.Errorf("replay parent state: %w", err)
-		}
+			parentState, err := engine.Replay(parent.baseState, parentEvents)
+			if err != nil {
+				return fmt.Errorf("replay parent state: %w", err)
+			}
 
-		if engine.Hash(parentState) != engine.Hash(child.baseState) {
-			return fmt.Errorf("child base state does not match the current parent state")
-		}
+			if engine.Hash(parentState) != engine.Hash(child.baseState) {
+				return fmt.Errorf("child base state does not match the current parent state")
+			}
 
-		childState, err := engine.Replay(child.baseState, childEvents)
-		if err != nil {
-			return fmt.Errorf("replay child state: %w", err)
-		}
+			childState, err := engine.Replay(child.baseState, childEvents)
+			if err != nil {
+				return fmt.Errorf("replay child state: %w", err)
+			}
 
-		// An empty child is a validated no-op.
-		if len(childEvents) == 0 {
+			// An empty child is a validated no-op.
+			if len(childEvents) == 0 {
+				return nil
+			}
+
+			promoted := append([]engine.Event(nil), parentEvents...)
+
+			for i, event := range childEvents {
+				event.Sequence = uint64(len(parentEvents)) + uint64(i) + 1
+				promoted = append(promoted, event)
+			}
+
+			// Validate the exact history that will be published.
+			promotedState, err := engine.Replay(parent.baseState, promoted)
+			if err != nil {
+				return fmt.Errorf("validate promoted history: %w", err)
+			}
+
+			if engine.Hash(promotedState) != engine.Hash(childState) {
+				return fmt.Errorf("promoted history does not reproduce the child state")
+			}
+
+			if err := tx.Replace(parent.log, promoted); err != nil {
+				return fmt.Errorf("publish promoted history: %w", err)
+			}
+
 			return nil
-		}
-
-		promoted := append([]engine.Event(nil), parentEvents...)
-
-		for i, event := range childEvents {
-			event.Sequence = uint64(len(parentEvents)) + uint64(i) + 1
-			promoted = append(promoted, event)
-		}
-
-		// Validate the exact history that will be published.
-		promotedState, err := engine.Replay(parent.baseState, promoted)
-		if err != nil {
-			return fmt.Errorf("validate promoted history: %w", err)
-		}
-
-		if engine.Hash(promotedState) != engine.Hash(childState) {
-			return fmt.Errorf("promoted history does not reproduce the child state")
-		}
-
-		if err := tx.Replace(parent.log, promoted); err != nil {
-			return fmt.Errorf("publish promoted history: %w", err)
-		}
-
-		return nil
+		})
 	})
 }

@@ -43,7 +43,7 @@ func run(args []string) error {
 
 	case "branch":
 		if len(args) < 2 {
-			return fmt.Errorf("usage: forkstate branch <create|fork|list|show|promote> ...")
+			return fmt.Errorf("usage: forkstate branch <create|fork|list|show|promote|archive|delete> ...")
 		}
 
 		switch args[1] {
@@ -70,6 +70,18 @@ func run(args []string) error {
 				return fmt.Errorf("usage: forkstate branch promote <project> <parent-branch> <child-branch>")
 			}
 			return promoteBranch(args[2], args[3], args[4])
+
+		case "archive":
+			if len(args) != 4 {
+				return fmt.Errorf("usage: forkstate branch archive <project> <branch>")
+			}
+			return archiveBranch(args[2], args[3])
+
+		case "delete":
+			if len(args) != 4 {
+				return fmt.Errorf("usage: forkstate branch delete <project> <branch>")
+			}
+			return deleteBranch(args[2], args[3])
 
 		case "list":
 			if len(args) != 3 {
@@ -248,6 +260,22 @@ func promoteBranch(project, parentName, childName string) error {
 	return nil
 }
 
+func archiveBranch(project, name string) error {
+	if err := branch.Archive(branchRoot(project), name); err != nil {
+		return fmt.Errorf("archive branch %q: %w", name, err)
+	}
+	fmt.Printf("Archived branch: %s\n", name)
+	return nil
+}
+
+func deleteBranch(project, name string) error {
+	if err := branch.Delete(branchRoot(project), name); err != nil {
+		return fmt.Errorf("delete branch %q: %w", name, err)
+	}
+	fmt.Printf("Deleted branch: %s\n", name)
+	return nil
+}
+
 func compareBranches(project, firstName, secondName string) error {
 	root := branchRoot(project)
 
@@ -312,7 +340,7 @@ func listBranches(project string) error {
 
 	count := 0
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name()[0] == '.' {
 			continue
 		}
 
@@ -472,6 +500,8 @@ func printUsage() {
 	fmt.Println("  forkstate branch list <project>")
 	fmt.Println("  forkstate branch show <project> <branch>")
 	fmt.Println("  forkstate branch promote <project> <parent-branch> <child-branch>")
+	fmt.Println("  forkstate branch archive <project> <branch>")
+	fmt.Println("  forkstate branch delete <project> <branch>")
 	fmt.Println("  forkstate log <project> <branch>")
 	fmt.Println("  forkstate state <project> <branch>")
 	fmt.Println("  forkstate compare <project> <branch-a> <branch-b>")

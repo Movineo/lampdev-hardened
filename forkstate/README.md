@@ -123,3 +123,4 @@ known limitations, and release blockers are recorded in:
 - [Determinism](docs/determinism.md)
 - [Security status](docs/security.md)
 - [Go API reference](docs/api-reference.md)
+- [Branch lifecycle](docs/branching.md)

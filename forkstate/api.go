@@ -179,6 +179,22 @@ func (p *Project) Promote(parentName string, childName string) error {
 	return nil
 }
 
+// Archive marks a branch read-only while preserving its history.
+func (p *Project) Archive(name string) error {
+	if p == nil {
+		return fmt.Errorf("project cannot be nil")
+	}
+	return branch.Archive(p.branchRoot(), name)
+}
+
+// Delete removes a non-main leaf branch.
+func (p *Project) Delete(name string) error {
+	if p == nil {
+		return fmt.Errorf("project cannot be nil")
+	}
+	return branch.Delete(p.branchRoot(), name)
+}
+
 func (p *Project) branchRoot() string {
 	return filepath.Join(p.root, ".forkstate", "branches")
 }

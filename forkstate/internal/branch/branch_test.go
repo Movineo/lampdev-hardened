@@ -270,7 +270,13 @@ func TestConcurrentBranchCreationRejectsDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(entries) != 1 || entries[0].Name() != "shared-branch" {
+	visibleEntries := make([]os.DirEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name()[0] != '.' {
+			visibleEntries = append(visibleEntries, entry)
+		}
+	}
+	if len(visibleEntries) != 1 || visibleEntries[0].Name() != "shared-branch" {
 		t.Fatalf("unexpected branch root contents: %v", entries)
 	}
 }
@@ -279,6 +285,54 @@ func TestRejectsInvalidBranchName(t *testing.T) {
 	_, err := Create(t.TempDir(), "../outside", "main", 0, engine.State{})
 	if err == nil {
 		t.Fatal("expected invalid branch name error")
+	}
+}
+
+func TestArchivePreventsAppend(t *testing.T) {
+	root := t.TempDir()
+	b, err := Create(root, "archivable", "", 0, engine.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	if err := Archive(root, "archivable"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(root, "archivable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if !reopened.Metadata().Archived {
+		t.Fatal("expected archived metadata after archive")
+	}
+	if err := b.Append(engine.Event{Type: "set", Key: "value", Value: 1}); err == nil {
+		t.Fatal("expected archived branch append to fail")
+	}
+}
+
+func TestDeleteRejectsChildrenAndDeletesLeaf(t *testing.T) {
+	root := t.TempDir()
+	parent, err := Create(root, "parent", "", 0, engine.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent.Close()
+	child, err := Create(root, "child", "parent", 0, engine.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Close()
+
+	if err := Delete(root, "parent"); err == nil {
+		t.Fatal("expected parent deletion with child to fail")
+	}
+	if err := Delete(root, "child"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "child")); !os.IsNotExist(err) {
+		t.Fatalf("child branch still exists: %v", err)
 	}
 }
 

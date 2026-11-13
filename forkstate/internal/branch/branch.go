@@ -23,10 +23,12 @@ type Metadata struct {
 	Name         string `json:"name"`
 	Parent       string `json:"parent"`
 	ForkSequence uint64 `json:"fork_sequence"`
+	Archived     bool   `json:"archived,omitempty"`
 }
 
 type Branch struct {
 	mu        sync.Mutex
+	root      string
 	metadata  Metadata
 	baseState engine.State
 	log       *store.Log
@@ -161,6 +163,7 @@ func Open(root string, name string) (*Branch, error) {
 	}
 
 	return &Branch{
+		root:      root,
 		metadata:  metadata,
 		baseState: baseState,
 		log:       log,
@@ -179,7 +182,13 @@ func (b *Branch) Events() []engine.Event {
 
 // ReadEvents refreshes the event history from durable storage.
 func (b *Branch) ReadEvents() ([]engine.Event, error) {
-	return b.log.ReadEvents()
+	var events []engine.Event
+	err := withLifecycleLock(b.root, b.metadata.Name, func() error {
+		var err error
+		events, err = b.log.ReadEvents()
+		return err
+	})
+	return events, err
 }
 
 // HistoryHash returns the current ordered event-history hash.
@@ -240,34 +249,43 @@ func (b *Branch) Append(event engine.Event) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	_, err := b.log.AppendPrepared(func(
-		events []engine.Event,
-		next uint64,
-	) (engine.Event, error) {
-		if event.Sequence != 0 && event.Sequence != next {
-			return engine.Event{}, fmt.Errorf(
-				"expected local sequence %d, got %d",
-				next,
-				event.Sequence,
-			)
-		}
-
-		candidate := event
-		candidate.Sequence = next
-
-		current, err := engine.Replay(b.baseState, events)
+	return withLifecycleLock(b.root, b.metadata.Name, func() error {
+		metadata, err := readMetadata(b.root, b.metadata.Name)
 		if err != nil {
-			return engine.Event{}, fmt.Errorf("replay branch state: %w", err)
+			return err
+		}
+		if metadata.Archived {
+			return fmt.Errorf("branch %q is archived", b.metadata.Name)
 		}
 
-		if _, err := engine.Apply(current, candidate); err != nil {
-			return engine.Event{}, fmt.Errorf("validate event: %w", err)
-		}
+		_, err = b.log.AppendPrepared(func(
+			events []engine.Event,
+			next uint64,
+		) (engine.Event, error) {
+			if event.Sequence != 0 && event.Sequence != next {
+				return engine.Event{}, fmt.Errorf(
+					"expected local sequence %d, got %d",
+					next,
+					event.Sequence,
+				)
+			}
 
-		return candidate, nil
+			candidate := event
+			candidate.Sequence = next
+
+			current, err := engine.Replay(b.baseState, events)
+			if err != nil {
+				return engine.Event{}, fmt.Errorf("replay branch state: %w", err)
+			}
+
+			if _, err := engine.Apply(current, candidate); err != nil {
+				return engine.Event{}, fmt.Errorf("validate event: %w", err)
+			}
+
+			return candidate, nil
+		})
+		return err
 	})
-
-	return err
 }
 
 func (b *Branch) Close() error {
@@ -329,6 +347,35 @@ func writeJSON(path string, value any) error {
 		return fmt.Errorf("close %s: %w", filepath.Base(path), err)
 	}
 
+	return nil
+}
+
+func rewriteJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", filepath.Base(path), err)
+	}
+
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", filepath.Base(path), err)
+	}
+	payload := append(data, '\n')
+	n, writeErr := file.Write(payload)
+	if writeErr == nil && n != len(payload) {
+		writeErr = io.ErrShortWrite
+	}
+	if writeErr != nil {
+		closeErr := file.Close()
+		return fmt.Errorf("write %s: %w", filepath.Base(path), errors.Join(writeErr, closeErr))
+	}
+	if syncErr := file.Sync(); syncErr != nil {
+		closeErr := file.Close()
+		return fmt.Errorf("sync %s: %w", filepath.Base(path), errors.Join(syncErr, closeErr))
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", filepath.Base(path), err)
+	}
 	return nil
 }
 
