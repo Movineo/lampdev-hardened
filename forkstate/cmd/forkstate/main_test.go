@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Movineo/forkstate/internal/branch"
+	"github.com/Movineo/forkstate/internal/engine"
 )
 
 func TestBranchForkCommandCreatesMultiGenerationLineage(t *testing.T) {
@@ -296,5 +297,40 @@ func TestBranchPromoteCommandRejectsInvalidArguments(t *testing.T) {
 	err := run([]string{"branch", "promote", project, "main"})
 	if err == nil {
 		t.Fatal("expected invalid promotion arguments to fail")
+	}
+}
+
+func TestHistoryHashAndVerifyCommands(t *testing.T) {
+	project := t.TempDir()
+	if err := run([]string{"init", project}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{
+		"event", "append", project, "main", "set", "balance", "100",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := branch.Open(branchRoot(project), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := b.ReadEvents()
+	if closeErr := b.Close(); err != nil || closeErr != nil {
+		t.Fatalf("read/close branch: read=%v close=%v", err, closeErr)
+	}
+	expected, err := engine.HistoryHash(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run([]string{"history", "hash", project, "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"history", "verify", project, "main", expected}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"history", "verify", project, "main", "invalid"}); err == nil {
+		t.Fatal("expected invalid history hash to fail")
 	}
 }

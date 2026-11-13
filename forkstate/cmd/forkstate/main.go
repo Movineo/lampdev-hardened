@@ -105,6 +105,15 @@ func run(args []string) error {
 		}
 		return compareBranches(args[1], args[2], args[3])
 
+	case "history":
+		if len(args) == 4 && args[1] == "hash" {
+			return historyHash(args[2], args[3])
+		}
+		if len(args) == 5 && args[1] == "verify" {
+			return verifyHistory(args[2], args[3], args[4])
+		}
+		return fmt.Errorf("usage: forkstate history <hash|verify> <project> <branch> [hash]")
+
 	case "help", "--help", "-h":
 		printUsage()
 		return nil
@@ -363,6 +372,7 @@ func showLog(project, name string) error {
 	if err != nil {
 		return fmt.Errorf("open branch %q: %w", name, err)
 	}
+
 	defer b.Close()
 
 	events := b.Events()
@@ -378,6 +388,43 @@ func showLog(project, name string) error {
 		fmt.Printf("#%-4d %-8s key=%-16s value=%d\n",
 			event.Sequence, event.Type, event.Key, event.Value)
 	}
+	return nil
+}
+
+func historyHash(project, name string) error {
+	b, err := branch.Open(branchRoot(project), name)
+	if err != nil {
+		return fmt.Errorf("open branch %q: %w", name, err)
+	}
+	defer b.Close()
+
+	events, err := b.ReadEvents()
+	if err != nil {
+		return fmt.Errorf("read branch history: %w", err)
+	}
+	historyHash, err := engine.HistoryHash(events)
+	if err != nil {
+		return fmt.Errorf("hash branch history: %w", err)
+	}
+	fmt.Println(historyHash)
+	return nil
+}
+
+func verifyHistory(project, name, expected string) error {
+	b, err := branch.Open(branchRoot(project), name)
+	if err != nil {
+		return fmt.Errorf("open branch %q: %w", name, err)
+	}
+	defer b.Close()
+
+	events, err := b.ReadEvents()
+	if err != nil {
+		return fmt.Errorf("read branch history: %w", err)
+	}
+	if err := engine.VerifyHistory(events, expected); err != nil {
+		return fmt.Errorf("verify branch history: %w", err)
+	}
+	fmt.Printf("History verified: %s\n", name)
 	return nil
 }
 
@@ -428,5 +475,7 @@ func printUsage() {
 	fmt.Println("  forkstate log <project> <branch>")
 	fmt.Println("  forkstate state <project> <branch>")
 	fmt.Println("  forkstate compare <project> <branch-a> <branch-b>")
+	fmt.Println("  forkstate history hash <project> <branch>")
+	fmt.Println("  forkstate history verify <project> <branch> <hash>")
 	fmt.Println("  forkstate version")
 }

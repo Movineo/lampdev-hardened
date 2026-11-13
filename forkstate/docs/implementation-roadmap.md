@@ -89,6 +89,9 @@ Dependencies: Milestones 3-5.
 - Add verification and machine-readable inspection commands.
 - Define stable exit codes, confirmation, dry-run, and path validation.
 
+Initial implementation: `history hash` and `history verify` now expose the
+implemented ordered-history integrity functions.
+
 Exit criteria: every advertised CLI command performs a real, tested operation.
 
 ## Milestone 7: Security and operational safeguards
