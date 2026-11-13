@@ -40,7 +40,14 @@ Dependencies: Milestones 1 and 2.
 - Validate snapshots before use and fall back to full replay on invalid data.
 - Add list, verify, historical reconstruction, cleanup, and benchmarks.
 
-Exit criteria: snapshot reconstruction matches full replay in state and hash.
+Initial implementation: `internal/snapshot` now provides atomic create/load,
+validation, reconstruction, safe full-replay fallback, listing, and cleanup.
+Snapshots contain project and branch identity, sequence, schema version, state
+hash, and prefix history hash. Invalid snapshots are rejected rather than
+trusted.
+
+Exit criteria: snapshot reconstruction matches full replay in state and hash;
+branch and CLI integration, fallback selection, and benchmarks remain.
 
 ## Milestone 4: Process-level reliability
 

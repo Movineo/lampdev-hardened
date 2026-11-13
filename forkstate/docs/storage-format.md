@@ -27,5 +27,10 @@ the sidecar lock is held, and followed by a directory sync. This is an
 atomic-publication protocol on local filesystems that provide the documented
 `rename` and directory-sync semantics; it is not a distributed transaction.
 
-The format currently has no persisted history hash chain or snapshot format.
-Those are planned migrations rather than silently implied guarantees.
+The format currently has no persisted history hash chain. The internal
+snapshot subsystem now writes versioned `*.snapshot.json` files
+with project/branch identity, sequence, state schema version, state hash,
+prefix history hash, and state. Snapshot files are atomically published and
+directory-synced. They are never trusted without validation against the event
+history; invalid snapshots fall back to full replay. Branch and CLI integration
+and persisted history-chain migration remain planned compatibility work.
