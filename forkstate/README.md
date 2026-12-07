@@ -51,6 +51,7 @@ Initial State
 - Strict event-record validation and canonical lock identity across symlink
   aliases.
 - Archive, safe leaf deletion, bounded export/import, and a public Go API.
+- In-memory replay for application-defined state and event types.
 
 ## Requirements
 
@@ -106,6 +107,7 @@ Promotion requires a head-forked child and an unchanged parent. Historical and s
 ## Demonstrations
 
 - [Banking execution experiment](examples/banking/README.md)
+- [Custom application state replay](examples/custom-state/README.md)
 
 ## Current scope
 

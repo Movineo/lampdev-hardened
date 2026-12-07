@@ -52,10 +52,11 @@ state, err := forkstate.Replay(Machine{}, []int{10, -3})
 
 This generic API currently provides deterministic in-process replay only.
 Durable branching, snapshots, and transfer still use the validated integer-map
-reference storage format.
+reference storage format. See the [custom application state example](../examples/custom-state/README.md)
+for a runnable typed replay and independent what-if scenarios.
 
 Returned states, events, changes, and metadata are copies. Callers may mutate
 them without changing the runtime. Branch handles should be closed when no
-longer needed. The current API exposes the integer-map reference engine; a
-generic application-specific state-machine interface is available for replay,
-but generic durable storage is not yet part of the stable API.
+longer needed. Durable `Project` and `Branch` operations use the integer-map
+reference engine; custom state and event types are currently supported by
+in-memory `Replay` only.
