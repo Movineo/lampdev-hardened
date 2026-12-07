@@ -23,6 +23,17 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: git diff --check
       - run: bash -n examples/banking/run.sh
+      - name: Smoke-test SACCO scenario report
+        run: |
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          go run ./examples/sacco-scenarios \
+            -generate \
+            -data "$temp_dir/synthetic-data.json" \
+            -rules examples/sacco-scenarios/rules.json \
+            -report "$temp_dir/rate-comparison.html"
+          test -s "$temp_dir/synthetic-data.json"
+          test -s "$temp_dir/rate-comparison.html"
       - run: go test ./internal/engine -run=^$ -bench='BenchmarkReplay(1K|10K)$' -benchtime=1x -count=1
 
   fuzz-smoke:

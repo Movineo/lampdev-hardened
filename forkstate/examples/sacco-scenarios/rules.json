@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "annual_loan_rates_bps": [1200, 1050, 900],
+  "annual_operating_cost_cents": 25000000,
+  "reserve_allocation_bps": 1000,
+  "dividend_rate_ceiling_bps": 1500
+}

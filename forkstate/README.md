@@ -108,6 +108,7 @@ Promotion requires a head-forked child and an unchanged parent. Historical and s
 
 - [Banking execution experiment](examples/banking/README.md)
 - [Custom application state replay](examples/custom-state/README.md)
+- [SACCO loan-rate scenario demo](examples/sacco-scenarios/README.md)
 
 ## Current scope
 

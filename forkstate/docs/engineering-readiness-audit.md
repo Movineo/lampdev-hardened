@@ -1,6 +1,6 @@
 # FORKSTATE Engineering Readiness Audit
 
-Date: 2026-11-13
+Date: 2026-12-07
 
 ## Executive summary
 
@@ -21,10 +21,16 @@ where explaining and comparing alternative histories has direct economic
 value.
 
 The current repository is still a runtime component and reference engine, not
-yet a commercial product. Its integer-map-only API, local-filesystem
+yet a commercial product. Durable branching remains integer-map based; the
+generic application-state API is in-memory replay only. The local-filesystem
 deployment model, Linux-only evidence, and lack of operational controls mean
 that a buyer cannot yet adopt it as a dependable platform for arbitrary
 production workloads. More storage features alone will not close that gap.
+
+An example now demonstrates a SACCO loan-rate versus dividend scenario using
+synthetic data. It is a product hypothesis demonstrator, not a financial
+analysis service: the assumptions are unvalidated and there is no SACCO data
+import, accounting sign-off, or regulatory model.
 
 Commercial viability depends on proving one narrow use case end to end:
 
@@ -56,6 +62,9 @@ pre-product-market-fit, not marketed as v1.0 or a general database yet.
 - Exported Go API for project, branch, snapshot, integrity, lifecycle, and
   transfer operations.
 - CLI support for state, history, lifecycle, and transfer operations.
+- A deterministic synthetic SACCO scenario demo with configurable rate and
+  dividend assumptions and an HTML comparison report; the report explicitly
+  states its limitations and makes no regulatory claims.
 - CI race tests, vet/build/format checks, fuzz smoke coverage, and replay
   benchmarks for 1K, 10K, and 100K events.
 
