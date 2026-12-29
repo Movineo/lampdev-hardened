@@ -1,5 +1,10 @@
 # Storage format
 
+> **Legacy generic-FORKSTATE format notice:** the integer-map branch format
+> below remains for the generic runtime and is preserved as legacy behavior.
+> Payguard payment data uses versioned events in one `events.jsonl` stream per
+> payment; see [mpesa-plan.md](mpesa-plan.md).
+
 Each branch directory contains:
 
 - `metadata.json`: branch version, name, parent, and fork sequence.

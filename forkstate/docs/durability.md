@@ -1,5 +1,11 @@
 # Durability and recovery
 
+> **Legacy/dual-format notice:** this page describes branch JSONL behavior for
+> the generic integer-map runtime. Payguard additionally uses per-payment
+> `events.jsonl` streams and AES-GCM encrypted callback inbox files. The
+> payment event stream remains source-of-truth and its `<events>.sha256`
+> sidecar is required.
+
 Appends hold the stable sidecar lock, write one newline-terminated JSON
 record, and call `File.Sync` before reporting success. A successful append or
 replacement also publishes a `<events.jsonl>.sha256` sidecar through a synced

@@ -1,5 +1,10 @@
 # Determinism
 
+> **Legacy generic-engine notice:** the integer-map replay described below is
+> separate from Payguard's versioned payment reducer. Payguard replay uses
+> typed payment events, rejects callback-only confirmation, and preserves
+> the replayed state/hash for timeline and reconciliation verification.
+
 The reference engine applies `set`, `add`, and `subtract` events to
 `map[string]int64` state. Replay requires sequence `1, 2, ...` with no gaps.
 Arithmetic overflow and underflow are rejected.
