@@ -243,9 +243,11 @@ sandbox, or modeled in Phase 6 documentation.
    timeouts. Named failure-mode tests cover each path; a fuzz test checks
    order/duplicate-invariant business state, and repository tests cover
    replay hashes plus concurrent duplicate callbacks under the race detector.
-6. **Phase 5 — CLI and replay:** payment timeline, day replay/hash verification,
-   reconciliation, doctor; keep branching secondary. The optional UI is last
-   and only after core reliability is tested.
+6. **Phase 5 — CLI and replay: in progress.** The `payguard` CLI provides the
+   seven-mode deterministic demo, payment timeline, day replay/hash
+   verification, statement reconciliation, and pending-payment doctor. It
+   requires `PAYGUARD_DATA_DIR` and `PAYGUARD_RESULT_CODES` for persistent
+   commands. Branch replay remains secondary; no UI is implemented.
 7. **Phase 6 — docs:** rewrite the module README, add failure-mode and
    observed-vs-modeled docs, update storage/durability/determinism contracts,
    and label generic-state/banking material as legacy.

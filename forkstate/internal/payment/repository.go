@@ -221,6 +221,19 @@ func (repository *Repository) Events(paymentID string) ([]Event, error) {
 	return repository.ledger.Events(paymentID)
 }
 
+func (repository *Repository) Replay(paymentID string) (State, error) {
+	repository.mu.RLock()
+	defer repository.mu.RUnlock()
+	if err := repository.checkOpen(); err != nil {
+		return State{}, err
+	}
+	events, err := repository.ledger.Events(paymentID)
+	if err != nil {
+		return State{}, err
+	}
+	return Replay(paymentID, events, repository.ledger.table)
+}
+
 func (repository *Repository) FindByCheckoutRequestID(checkoutID string) (string, bool) {
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()
