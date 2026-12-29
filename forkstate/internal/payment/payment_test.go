@@ -606,6 +606,21 @@ func TestResultCodeTableStrictLoadAndProvenance(t *testing.T) {
 	}
 }
 
+func TestOfficialDarajaTableContainsOnlyPortalConfirmedCodes(t *testing.T) {
+	table := OfficialDarajaResultCodeTable()
+	if table.Classify("0") != ClassificationSuccess {
+		t.Fatal("official ResultCode 0 must classify as success")
+	}
+	if table.Classify("1032") != ClassificationFinalFailure {
+		t.Fatal("official ResultCode 1032 must classify as final failure")
+	}
+	for _, code := range []string{"1037", "1", "1001", "2001", "17", "9999"} {
+		if table.Classify(code) != ClassificationUnknownVerify {
+			t.Fatalf("unofficial/unlisted code %s must fail closed", code)
+		}
+	}
+}
+
 func TestMSISDNMaskingAndKeyedHash(t *testing.T) {
 	msisdn := "+254 712 345 678"
 	if got, want := MaskMSISDN(msisdn), "********5678"; got != want {

@@ -21,6 +21,19 @@ Official portal pages to capture:
 
 Daraja 3.0 changes are explicitly not modeled as confirmed behavior.
 
+The official-first M-Pesa Express reference pack v2 is now integrated in
+policy:
+
+- OAuth, STK Push, STK Push Query, and callback field shapes are implemented
+  behind interfaces.
+- The real HTTP client is available in `internal/payment/daraja.go`.
+- Only result codes 0 and 1032 are in the official verified table.
+- STK success from a query may set `confirmed_receipt_pending`; later callback
+  or statement evidence may supply the receipt.
+- The supplied callback IP list is the default allowlist but remains
+  re-verifiable before go-live.
+- Production credentials and endpoints remain environment-configured.
+
 ## Observed in tests/sandbox only
 
 The repository does not include a recorded real or sandbox success callback.

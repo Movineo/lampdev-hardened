@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,11 +17,16 @@ type DarajaClient interface {
 }
 
 type STKPushRequest struct {
-	PaymentID      string
-	IdempotencyKey string
-	AmountKES      int64
-	MSISDN         string
-	CallbackURL    string
+	PaymentID         string
+	IdempotencyKey    string
+	AmountKES         int64
+	MSISDN            string
+	CallbackURL       string
+	BusinessShortCode string
+	Passkey           string
+	TransactionType   string
+	AccountReference  string
+	TransactionDesc   string
 }
 
 type STKPushResponse struct {
@@ -47,6 +53,10 @@ type PaymentService struct {
 	MSISDNHMACKey []byte
 	CallbackURL   string
 	Now           func() time.Time
+	MinPromptGap  time.Duration
+
+	promptMu   sync.Mutex
+	lastPrompt map[string]time.Time
 }
 
 func (service *PaymentService) CreatePayment(
@@ -97,6 +107,22 @@ func (service *PaymentService) requestPush(
 	if state.Status != StatusIntentCreated {
 		return state, nil
 	}
+	gap := service.MinPromptGap
+	if gap <= 0 {
+		gap = time.Minute
+	}
+	service.promptMu.Lock()
+	if service.lastPrompt == nil {
+		service.lastPrompt = make(map[string]time.Time)
+	}
+	last := service.lastPrompt[msisdn]
+	now := service.now()
+	if !last.IsZero() && now.Sub(last) < gap {
+		service.promptMu.Unlock()
+		return service.markUnknown(state.PaymentID, "subscriber prompt rate limit: wait at least 60 seconds", false, nil)
+	}
+	service.lastPrompt[msisdn] = now
+	service.promptMu.Unlock()
 	attemptID, err := GeneratePaymentID()
 	if err != nil {
 		return State{}, err
@@ -171,6 +197,9 @@ func (service *PaymentService) Verify(ctx context.Context, paymentID string) (St
 	}
 	switch result.Classification {
 	case ClassificationSuccess:
+		if result.ReceiptNumber == "" {
+			return service.Repository.State(paymentID)
+		}
 		if _, err := service.Repository.AppendEvent(paymentID, service.now(), EventPaymentConfirmed, PaymentConfirmedData{
 			ReceiptNumber: result.ReceiptNumber,
 			EvidenceRef:   verificationID,

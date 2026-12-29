@@ -287,8 +287,9 @@ wire behavior remains blocked on official documentation.
    corresponding sanitized event is durably appended.
 3. **Official reference material — implementation policy resolved:**
    defer production Daraja behavior until official pages and the M-Pesa
-   Express detail page are supplied. The attached Postman collection remains
-   supplementary and unverified.
+   Express detail page are supplied. Official-first pack v2 is now integrated
+   behind the interface; production credentials, callback IP re-check, and
+   real sandbox production fixtures remain required before go-live.
 4. **Ambiguous STK response — initial policy set:** do not automatically
    repeat an STK call after a potentially transmitted request. Keep the
    payment unknown; without a CheckoutRequestID, move it to `NeedsReview` at

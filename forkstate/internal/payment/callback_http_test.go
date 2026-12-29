@@ -76,6 +76,7 @@ func TestCallbackHTTPHandlerRejectsOversizedBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/webhooks/stk/token", strings.NewReader("12345"))
+	request.RemoteAddr = "196.201.214.200:43210"
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusRequestEntityTooLarge {

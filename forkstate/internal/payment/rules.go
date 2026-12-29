@@ -21,6 +21,27 @@ type ResultCodeRule struct {
 	Source         string         `json:"source"`
 }
 
+// OfficialDarajaResultCodeTable contains only portal-confirmed STK outcomes.
+// Other codes remain unknown and must be operator-configured with provenance.
+func OfficialDarajaResultCodeTable() ResultCodeTable {
+	return ResultCodeTable{
+		SchemaVersion: 1,
+		Version:       "daraja-portal-v2",
+		Codes: map[string]ResultCodeRule{
+			"0": {
+				Classification: ClassificationSuccess,
+				Verified:       true,
+				Source:         "official Daraja M-Pesa Express portal pack v2",
+			},
+			"1032": {
+				Classification: ClassificationFinalFailure,
+				Verified:       true,
+				Source:         "official Daraja M-Pesa Express portal pack v2",
+			},
+		},
+	}
+}
+
 func LoadResultCodeTable(reader io.Reader) (ResultCodeTable, error) {
 	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()

@@ -349,7 +349,10 @@ func validatePayload(eventType EventType, payload any) error {
 			return fmt.Errorf("invalid verification classification %q", value.Classification)
 		}
 	case *PaymentConfirmedData:
-		return required(value.EvidenceRef)
+		if err := required(value.EvidenceRef); err != nil {
+			return err
+		}
+		return nil
 	case *PaymentFailedData:
 		return required(value.Reason)
 	case *PaymentMarkedUnknownData:

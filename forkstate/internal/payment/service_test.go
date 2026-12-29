@@ -176,6 +176,67 @@ func TestPaymentServiceRejectsMSISDNWithNondigitCharacters(t *testing.T) {
 	}
 }
 
+func TestPaymentServiceConfirmsReceiptPendingUntilCallbackOrStatementSuppliesReceipt(t *testing.T) {
+	repository, err := OpenRepository(t.TempDir(), testRules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	simulator := NewSimulator()
+	service := &PaymentService{
+		Repository:    repository,
+		Provider:      simulator,
+		MSISDNHMACKey: []byte(strings.Repeat("q", 32)),
+		Now:           func() time.Time { return testTime },
+	}
+	state, err := service.CreatePayment(context.Background(), CreatePaymentRequest{
+		IdempotencyKey: "pending-receipt-key",
+		OrderReference: "pending-receipt-order",
+		AmountKES:      1250,
+		MSISDN:         "254712345678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := simulator.SetQueryResponse(state.CheckoutRequestID, STKQueryResponse{
+		ResultCode: "PASS",
+		AmountKES:  1250,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := service.Verify(context.Background(), state.PaymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.Status != StatusConfirmedReceiptPending || verified.ReceiptNumber != "" {
+		t.Fatalf("query success without receipt state = %#v", verified)
+	}
+	payload, err := simulator.CallbackPayload(state.CheckoutRequestID, "0", "LATER-CALLBACK-RCP", 1250, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := OpenCallbackInbox(t.TempDir(), []byte(strings.Repeat("x", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Persist(payload); err != nil {
+		t.Fatal(err)
+	}
+	processor := CallbackProcessor{Repository: repository, Inbox: inbox, Now: func() time.Time {
+		return testTime.Add(time.Minute)
+	}}
+	if processed, err := processor.ProcessPending(); err != nil || processed != 1 {
+		t.Fatalf("process receipt callback: processed=%d err=%v", processed, err)
+	}
+	confirmed, err := repository.State(state.PaymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.Status != StatusConfirmed || confirmed.ReceiptNumber != "LATER-CALLBACK-RCP" {
+		t.Fatalf("receipt callback updated pending receipt incorrectly: %#v", confirmed)
+	}
+}
+
 type failingProvider struct {
 	err error
 }

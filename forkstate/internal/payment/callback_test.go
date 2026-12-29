@@ -166,6 +166,18 @@ func TestUnmatchedCallbackRemainsEncryptedForRetry(t *testing.T) {
 	}
 }
 
+func TestParseCallbackAcceptsOfficialV2TrailingCommaSamples(t *testing.T) {
+	raw := []byte(`{"Body":{"stkCallback":{"MerchantRequestID":"m","CheckoutRequestID":"c","ResultCode":"0","CallbackMetadata":{"Item":[{"Name":"Amount","Value":"1250.0",},{"Name":"MpesaReceiptNumber","Value":"RCP-1",},],},},},}`)
+	parsed, err := parseCallback(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.CheckoutRequestID != "c" || parsed.ResultCode != "0" ||
+		parsed.AmountKES != 1250 || parsed.ReceiptNumber != "RCP-1" {
+		t.Fatalf("lenient official callback = %#v", parsed)
+	}
+}
+
 func TestParseCallbackRejectsInvalidAndTrailingJSON(t *testing.T) {
 	for _, raw := range []string{
 		`{"Body":{"stkCallback":{"ResultCode":0}}}`,

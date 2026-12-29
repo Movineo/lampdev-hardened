@@ -9,14 +9,15 @@ import (
 type Status string
 
 const (
-	StatusIntentCreated Status = "intent_created"
-	StatusPushRequested Status = "push_requested"
-	StatusPending       Status = "pending"
-	StatusVerifying     Status = "verifying"
-	StatusUnknown       Status = "unknown"
-	StatusNeedsReview   Status = "needs_review"
-	StatusConfirmed     Status = "confirmed"
-	StatusFailed        Status = "failed"
+	StatusIntentCreated           Status = "intent_created"
+	StatusPushRequested           Status = "push_requested"
+	StatusPending                 Status = "pending"
+	StatusVerifying               Status = "verifying"
+	StatusUnknown                 Status = "unknown"
+	StatusNeedsReview             Status = "needs_review"
+	StatusConfirmed               Status = "confirmed"
+	StatusConfirmedReceiptPending Status = "confirmed_receipt_pending"
+	StatusFailed                  Status = "failed"
 )
 
 type Evidence struct {
@@ -166,6 +167,16 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 			next.CallbackHashes = append(next.CallbackHashes, data.RawPayloadHash)
 			sort.Strings(next.CallbackHashes)
 		}
+		if state.Status == StatusConfirmedReceiptPending && data.ReceiptNumber != "" {
+			next.Evidence = append(next.Evidence, Evidence{
+				Reference:     data.RawPayloadHash,
+				ReceiptNumber: data.ReceiptNumber,
+				AmountKES:     state.AmountKES,
+				Source:        "callback",
+			})
+			next.ReceiptNumber = data.ReceiptNumber
+			next.Status = StatusConfirmed
+		}
 		// A callback is only a hint. It never changes the payment outcome.
 
 	case EventVerificationRequested:
@@ -219,8 +230,8 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 		}
 		switch classification {
 		case ClassificationSuccess:
-			if data.ReceiptNumber == "" || data.AmountKES != state.AmountKES {
-				return State{}, fmt.Errorf("successful verification must match amount and include a receipt")
+			if data.AmountKES != 0 && data.AmountKES != state.AmountKES {
+				return State{}, fmt.Errorf("successful verification amount differs from payment amount")
 			}
 			if receipt := evidenceReceipt(state.Evidence); receipt != "" && receipt != data.ReceiptNumber {
 				return State{}, fmt.Errorf("verification receipt conflicts with existing payment evidence")
@@ -231,7 +242,11 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 				AmountKES:     data.AmountKES,
 				Source:        "verification",
 			})
-			next.Status = StatusPending
+			if data.ReceiptNumber == "" {
+				next.Status = StatusConfirmedReceiptPending
+			} else {
+				next.Status = StatusPending
+			}
 			next.VerifiedFailure = false
 		case ClassificationFinalFailure:
 			next.Status = StatusPending
@@ -258,7 +273,7 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 		}
 		evidence, ok := findEvidence(state.Evidence, data.EvidenceRef)
 		if !ok || evidence.ReceiptNumber != data.ReceiptNumber || evidence.AmountKES != state.AmountKES ||
-			data.ReceiptNumber == "" && evidence.Source != "statement" {
+			data.ReceiptNumber == "" && evidence.Source == "" {
 			return State{}, fmt.Errorf("payment confirmation lacks matching verification or statement evidence")
 		}
 		next.Status = StatusConfirmed
@@ -324,6 +339,10 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 				AmountKES:     data.AmountKES,
 				Source:        "statement",
 			})
+		}
+		if state.Status == StatusConfirmedReceiptPending && data.ReceiptNumber != "" {
+			next.ReceiptNumber = data.ReceiptNumber
+			next.Status = StatusConfirmed
 		}
 
 	case EventReconciliationMismatch:
@@ -400,7 +419,7 @@ func payloadAs[T any](event Event) (T, error) {
 }
 
 func isFinal(status Status) bool {
-	return status == StatusConfirmed || status == StatusFailed
+	return status == StatusConfirmed || status == StatusConfirmedReceiptPending || status == StatusFailed
 }
 
 func contains(values []string, value string) bool {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,6 +129,7 @@ type parsedCallback struct {
 // parseCallback handles the callback shape in the user-supplied reference
 // pack. That shape remains unverified against official Daraja documentation.
 func parseCallback(raw []byte) (parsedCallback, error) {
+	raw = removeTrailingJSONCommas(raw)
 	var envelope struct {
 		Body struct {
 			StkCallback struct {
@@ -188,7 +190,11 @@ func parseCallback(raw []byte) (parsedCallback, error) {
 			if value == "" {
 				continue
 			}
-			parsed.AmountKES, err = strconv.ParseInt(value, 10, 64)
+			amount, parseErr := strconv.ParseFloat(value, 64)
+			if parseErr != nil || amount < 0 {
+				return parsedCallback{}, fmt.Errorf("callback amount is invalid")
+			}
+			parsed.AmountKES, err = decimalKESToWhole(amount)
 			if err != nil || parsed.AmountKES < 0 {
 				return parsedCallback{}, fmt.Errorf("callback amount is invalid")
 			}
@@ -234,4 +240,51 @@ func callbackValue(raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("callback metadata value must be a string, number, or null")
 	}
 	return number.String(), nil
+}
+
+func removeTrailingJSONCommas(data []byte) []byte {
+	cleaned := make([]byte, 0, len(data))
+	inString := false
+	escaped := false
+	for index := 0; index < len(data); index++ {
+		character := data[index]
+		if inString {
+			cleaned = append(cleaned, character)
+			if escaped {
+				escaped = false
+			} else if character == '\\' {
+				escaped = true
+			} else if character == '"' {
+				inString = false
+			}
+			continue
+		}
+		if character == '"' {
+			inString = true
+			cleaned = append(cleaned, character)
+			continue
+		}
+		if character == ',' {
+			next := index + 1
+			for next < len(data) && (data[next] == ' ' || data[next] == '\t' || data[next] == '\r' || data[next] == '\n') {
+				next++
+			}
+			if next < len(data) && (data[next] == '}' || data[next] == ']') {
+				continue
+			}
+		}
+		cleaned = append(cleaned, character)
+	}
+	return cleaned
+}
+
+func decimalKESToWhole(amount float64) (int64, error) {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount > float64(^uint64(0)>>1) {
+		return 0, fmt.Errorf("amount is out of range")
+	}
+	whole := math.Round(amount)
+	if math.Abs(amount-whole) > 1e-9 {
+		return 0, fmt.Errorf("callback amount must be whole KSh")
+	}
+	return int64(whole), nil
 }

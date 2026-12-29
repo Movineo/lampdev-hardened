@@ -26,6 +26,9 @@ func NewCallbackHTTPHandler(inbox *CallbackInbox, config CallbackHTTPConfig) (ht
 	if config.MaxBodySize <= 0 {
 		config.MaxBodySize = 1 << 20
 	}
+	if config.AllowedIPs == nil {
+		config.AllowedIPs = SafaricomCallbackIPs()
+	}
 	for _, ip := range config.AllowedIPs {
 		if ip == nil {
 			return nil, fmt.Errorf("callback IP allowlist contains an invalid address")
@@ -40,6 +43,25 @@ func NewCallbackHTTPHandler(inbox *CallbackInbox, config CallbackHTTPConfig) (ht
 type callbackHTTPHandler struct {
 	inbox  *CallbackInbox
 	config CallbackHTTPConfig
+}
+
+// SafaricomCallbackIPs is the official-first allowlist supplied in the portal
+// reference pack. Re-verify against Safaricom before go-live.
+func SafaricomCallbackIPs() []net.IP {
+	return []net.IP{
+		net.ParseIP("196.201.214.200"),
+		net.ParseIP("196.201.214.206"),
+		net.ParseIP("196.201.213.114"),
+		net.ParseIP("196.201.214.207"),
+		net.ParseIP("196.201.214.208"),
+		net.ParseIP("196.201.213.44"),
+		net.ParseIP("196.201.212.127"),
+		net.ParseIP("196.201.212.138"),
+		net.ParseIP("196.201.212.129"),
+		net.ParseIP("196.201.212.136"),
+		net.ParseIP("196.201.212.74"),
+		net.ParseIP("196.201.212.69"),
+	}
 }
 
 func (handler *callbackHTTPHandler) receive(writer http.ResponseWriter, request *http.Request) {

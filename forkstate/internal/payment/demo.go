@@ -133,6 +133,7 @@ func runDemoMode(mode string, environment *demoEnvironment) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		environment.now = environment.now.Add(time.Minute)
 		secondRequest := request
 		secondRequest.IdempotencyKey += "-second"
 		secondRequest.OrderReference += "-second"
