@@ -237,10 +237,12 @@ sandbox, or modeled in Phase 6 documentation.
    amount, and timestamp match uniquely. Statement rows use whole-KSh amounts;
    observed settlement dates produce calendar-day T+N notes. No provider
    statement schema or bank settlement schedule is assumed.
-5. **Phase 4 — simulator and tests:** deterministic scenarios for all seven
-   requested failure modes; callback shuffle/duplication property or fuzz
-   invariant, replay state/hash equivalence, and concurrent duplicate callback
-   race test.
+5. **Phase 4 — simulator and tests: complete.** The deterministic simulator
+   emits duplicate/delayed/out-of-order/spoofed callbacks, missing-callback
+   query recovery, 1037-then-success query sequences, and ambiguous request
+   timeouts. Named failure-mode tests cover each path; a fuzz test checks
+   order/duplicate-invariant business state, and repository tests cover
+   replay hashes plus concurrent duplicate callbacks under the race detector.
 6. **Phase 5 — CLI and replay:** payment timeline, day replay/hash verification,
    reconciliation, doctor; keep branching secondary. The optional UI is last
    and only after core reliability is tested.

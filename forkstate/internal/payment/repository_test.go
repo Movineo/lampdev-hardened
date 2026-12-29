@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -142,6 +143,7 @@ func TestRepositoryRejectsTamperedEventHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, _, err := repository.CreateIntent("pay-1", testTime, PaymentIntentCreatedData{
 		IdempotencyKey: "key-1",
 		OrderReference: "order-1",
@@ -165,5 +167,70 @@ func TestRepositoryRejectsTamperedEventHistory(t *testing.T) {
 	}
 	if _, err := OpenRepository(root, testRules()); err == nil {
 		t.Fatal("tampered payment event history must fail to open")
+	}
+}
+
+func TestConcurrentDuplicateCallbacksAreDurablySerialized(t *testing.T) {
+	repository, err := OpenRepository(t.TempDir(), testRules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	if _, _, err := repository.CreateIntent("pay-concurrent", testTime, PaymentIntentCreatedData{
+		IdempotencyKey: "concurrent-key",
+		OrderReference: "concurrent-order",
+		AmountKES:      1250,
+		MSISDNMasked:   "******1234",
+		MSISDNHash:     strings.Repeat("c", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.AppendEvent("pay-concurrent", testTime, EventStkPushRequested, StkPushRequestedData{
+		AttemptID: "concurrent-attempt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.AppendEvent("pay-concurrent", testTime, EventStkPushAccepted, StkPushAcceptedData{
+		AttemptID:         "concurrent-attempt",
+		MerchantRequestID: "concurrent-merchant",
+		CheckoutRequestID: "concurrent-checkout",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const callbackCount = 16
+	start := make(chan struct{})
+	errors := make(chan error, callbackCount)
+	var wait sync.WaitGroup
+	for range callbackCount {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			_, err := repository.AppendCallback("pay-concurrent", testTime, CallbackReceivedData{
+				RawPayloadHash:    strings.Repeat("f", 64),
+				CheckoutRequestID: "concurrent-checkout",
+				ResultCode:        "SUCCESS",
+			})
+			if err != nil {
+				errors <- err
+			}
+		}()
+	}
+	close(start)
+	wait.Wait()
+	close(errors)
+	for err := range errors {
+		t.Fatal(err)
+	}
+	state, err := repository.State("pay-concurrent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Sequence != 3+callbackCount || len(state.CallbackHashes) != 1 || state.Status != StatusPending {
+		t.Fatalf("concurrent callback state = %#v", state)
+	}
+	if err := repository.VerifyHistory("pay-concurrent"); err != nil {
+		t.Fatal(err)
 	}
 }

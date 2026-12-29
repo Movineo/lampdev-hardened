@@ -2,6 +2,7 @@ package payment
 
 import (
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -163,6 +164,7 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 		}
 		if !duplicate {
 			next.CallbackHashes = append(next.CallbackHashes, data.RawPayloadHash)
+			sort.Strings(next.CallbackHashes)
 		}
 		// A callback is only a hint. It never changes the payment outcome.
 
