@@ -110,6 +110,14 @@ func NewLedgerFromStreams(table ResultCodeTable, streams map[string][]Event) (*L
 				if err := assignUnique(ledger.statementLines, data.StatementLineID, paymentID, "statement line"); err != nil {
 					return nil, err
 				}
+			case EventReconciliationMismatch:
+				data, err := payloadAs[ReconciliationMismatchData](event)
+				if err != nil {
+					return nil, err
+				}
+				if err := assignUnique(ledger.statementLines, data.StatementLineID, paymentID, "statement line"); err != nil {
+					return nil, err
+				}
 			}
 		}
 		for _, evidence := range state.Evidence {
@@ -230,8 +238,8 @@ func (ledger *Ledger) CreateIntent(event Event) (state State, created bool, err 
 	return state.Clone(), true, nil
 }
 
-// Append persists one event in the in-memory append-only aggregate. Durable
-// JSONL publication is added with the service/storage integration phase.
+// Append adds one event to the in-memory append-only aggregate. Repository
+// coordinates durable JSONL publication for callers that require persistence.
 func (ledger *Ledger) Append(event Event) error {
 	ledger.mu.Lock()
 	defer ledger.mu.Unlock()
@@ -273,6 +281,43 @@ func (ledger *Ledger) appendLocked(event Event) error {
 				}
 				return fmt.Errorf("payment was already confirmed with a different receipt number")
 			}
+		case EventReconciliationMatched:
+			data, err := payloadAs[ReconciliationMatchedData](event)
+			if err != nil {
+				return err
+			}
+			if prior, ok := findEvidence(current.Evidence, data.StatementLineID); ok {
+				if prior.Source == "statement" && prior.ReceiptNumber == data.ReceiptNumber &&
+					prior.AmountKES == data.AmountKES {
+					return nil
+				}
+				return fmt.Errorf("statement line %q was already recorded with different details", data.StatementLineID)
+			}
+		case EventReconciliationMismatch:
+			data, err := payloadAs[ReconciliationMismatchData](event)
+			if err != nil {
+				return err
+			}
+			if paymentID, ok := ledger.statementLines[data.StatementLineID]; ok {
+				if paymentID == event.PaymentID {
+					for _, priorEvent := range ledger.events[event.PaymentID] {
+						if priorEvent.Type != EventReconciliationMismatch {
+							continue
+						}
+						prior, err := payloadAs[ReconciliationMismatchData](priorEvent)
+						if err != nil {
+							return err
+						}
+						if prior.StatementLineID == data.StatementLineID &&
+							prior.ReceiptNumber == data.ReceiptNumber &&
+							prior.AmountKES == data.AmountKES &&
+							prior.Reason == data.Reason {
+							return nil
+						}
+					}
+				}
+				return fmt.Errorf("statement line %q is already assigned", data.StatementLineID)
+			}
 		}
 	}
 	next, err := Apply(current, event, ledger.table)
@@ -299,6 +344,13 @@ func (ledger *Ledger) appendLocked(event Event) error {
 	}
 	if next.ReceiptNumber != "" {
 		ledger.receiptNumbers[next.ReceiptNumber] = event.PaymentID
+	}
+	if event.Type == EventReconciliationMismatch {
+		data, err := payloadAs[ReconciliationMismatchData](event)
+		if err != nil {
+			return err
+		}
+		ledger.statementLines[data.StatementLineID] = event.PaymentID
 	}
 
 	ledger.events[event.PaymentID] = append(ledger.events[event.PaymentID], cloneEvent(event))

@@ -255,7 +255,8 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 			return State{}, fmt.Errorf("payment confirmation does not match manual resolution evidence")
 		}
 		evidence, ok := findEvidence(state.Evidence, data.EvidenceRef)
-		if !ok || evidence.ReceiptNumber != data.ReceiptNumber || evidence.AmountKES != state.AmountKES {
+		if !ok || evidence.ReceiptNumber != data.ReceiptNumber || evidence.AmountKES != state.AmountKES ||
+			data.ReceiptNumber == "" && evidence.Source != "statement" {
 			return State{}, fmt.Errorf("payment confirmation lacks matching verification or statement evidence")
 		}
 		next.Status = StatusConfirmed
@@ -304,10 +305,10 @@ func Apply(state State, event Event, table ResultCodeTable) (State, error) {
 		if state.Status == StatusFailed {
 			return State{}, fmt.Errorf("failed payment cannot be matched as a successful payment")
 		}
-		if state.Status == StatusConfirmed && data.ReceiptNumber != state.ReceiptNumber {
+		if state.Status == StatusConfirmed && data.ReceiptNumber != "" && data.ReceiptNumber != state.ReceiptNumber {
 			return State{}, fmt.Errorf("statement receipt conflicts with confirmed payment receipt")
 		}
-		if receipt := evidenceReceipt(state.Evidence); receipt != "" && receipt != data.ReceiptNumber {
+		if receipt := evidenceReceipt(state.Evidence); data.ReceiptNumber != "" && receipt != "" && receipt != data.ReceiptNumber {
 			return State{}, fmt.Errorf("statement receipt conflicts with existing payment evidence")
 		}
 		if existing, ok := findEvidence(state.Evidence, data.StatementLineID); ok {

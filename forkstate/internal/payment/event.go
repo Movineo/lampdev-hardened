@@ -121,13 +121,17 @@ type ReconciliationMatchedData struct {
 	ReceiptNumber   string        `json:"receipt_number"`
 	AmountKES       int64         `json:"amount_kes"`
 	Strategy        MatchStrategy `json:"strategy"`
+	TransactionAt   time.Time     `json:"transaction_at,omitempty"`
+	SettlementDate  time.Time     `json:"settlement_date,omitempty"`
 }
 
 type ReconciliationMismatchData struct {
-	StatementLineID string `json:"statement_line_id"`
-	Reason          string `json:"reason"`
-	ReceiptNumber   string `json:"receipt_number,omitempty"`
-	AmountKES       int64  `json:"amount_kes,omitempty"`
+	StatementLineID string    `json:"statement_line_id"`
+	Reason          string    `json:"reason"`
+	ReceiptNumber   string    `json:"receipt_number,omitempty"`
+	AmountKES       int64     `json:"amount_kes,omitempty"`
+	TransactionAt   time.Time `json:"transaction_at,omitempty"`
+	SettlementDate  time.Time `json:"settlement_date,omitempty"`
 }
 
 type ResolutionDecision string
@@ -345,13 +349,13 @@ func validatePayload(eventType EventType, payload any) error {
 			return fmt.Errorf("invalid verification classification %q", value.Classification)
 		}
 	case *PaymentConfirmedData:
-		return required(value.ReceiptNumber, value.EvidenceRef)
+		return required(value.EvidenceRef)
 	case *PaymentFailedData:
 		return required(value.Reason)
 	case *PaymentMarkedUnknownData:
 		return required(value.Reason)
 	case *ReconciliationMatchedData:
-		if err := required(value.StatementLineID, value.ReceiptNumber); err != nil {
+		if err := required(value.StatementLineID); err != nil {
 			return err
 		}
 		if value.AmountKES <= 0 {

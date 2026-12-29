@@ -228,9 +228,15 @@ sandbox, or modeled in Phase 6 documentation.
    response, query, and callback-acknowledgment documentation is supplied.
    Callback parsing follows the user-provided unofficial sample shape and is
    not a claim of production compatibility.
-4. **Phase 3 — reconciliation:** configurable CSV mapping, receipt-first and
-   amount/time/reference matching, duplicate/mismatch/orphan reports in CSV
-   and JSON, and explicit T+1 settlement notes.
+4. **Phase 3 — reconciliation: complete.** Configurable CSV column/date
+   mapping, receipt-first matching, amount/time/reference fallback, duplicate,
+   mismatch, ambiguity, orphan, and settlement-note reports in CSV and JSON
+   are implemented. A successful statement match can confirm a payment only
+   after a statement evidence event is durably appended; a statement-only
+   confirmation may have no receipt number when the configured reference,
+   amount, and timestamp match uniquely. Statement rows use whole-KSh amounts;
+   observed settlement dates produce calendar-day T+N notes. No provider
+   statement schema or bank settlement schedule is assumed.
 5. **Phase 4 — simulator and tests:** deterministic scenarios for all seven
    requested failure modes; callback shuffle/duplication property or fuzz
    invariant, replay state/hash equivalence, and concurrent duplicate callback
