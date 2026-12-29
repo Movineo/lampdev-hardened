@@ -5,13 +5,17 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
 
 const historyHashDomain = "payguard/payment-history/v1\x00"
 const stateHashDomain = "payguard/payment-state/v1\x00"
+
+var ErrPaymentNotFound = errors.New("payment does not exist")
 
 // Ledger serializes appends and maintains lookup projections over payment
 // event streams. Streams remain the replay input; indexes are derived state.
@@ -44,6 +48,139 @@ func NewLedger(table ResultCodeTable) (*Ledger, error) {
 		receiptNumbers:  make(map[string]string),
 		statementLines:  make(map[string]string),
 	}, nil
+}
+
+// NewLedgerFromStreams validates event streams and rebuilds all lookup indexes.
+func NewLedgerFromStreams(table ResultCodeTable, streams map[string][]Event) (*Ledger, error) {
+	ledger, err := NewLedger(table)
+	if err != nil {
+		return nil, err
+	}
+	paymentIDs := make([]string, 0, len(streams))
+	for paymentID := range streams {
+		paymentIDs = append(paymentIDs, paymentID)
+	}
+	sort.Strings(paymentIDs)
+	orderStates := make(map[string][]State)
+	for _, paymentID := range paymentIDs {
+		events := streams[paymentID]
+		if len(events) == 0 {
+			return nil, fmt.Errorf("payment %q has an empty event stream", paymentID)
+		}
+		state, err := Replay(paymentID, events, table)
+		if err != nil {
+			return nil, fmt.Errorf("replay payment %q: %w", paymentID, err)
+		}
+		if err := assignUnique(ledger.idempotencyKeys, state.IdempotencyKey, paymentID, "idempotency key"); err != nil {
+			return nil, err
+		}
+		ledger.events[paymentID] = make([]Event, len(events))
+		for index, event := range events {
+			ledger.events[paymentID][index] = cloneEvent(event)
+			switch event.Type {
+			case EventStkPushAccepted:
+				data, err := payloadAs[StkPushAcceptedData](event)
+				if err != nil {
+					return nil, err
+				}
+				if err := assignUnique(ledger.merchantIDs, data.MerchantRequestID, paymentID, "MerchantRequestID"); err != nil {
+					return nil, err
+				}
+				if err := assignUnique(ledger.checkoutIDs, data.CheckoutRequestID, paymentID, "CheckoutRequestID"); err != nil {
+					return nil, err
+				}
+			case EventCallbackReceived:
+				data, err := payloadAs[CallbackReceivedData](event)
+				if err != nil {
+					return nil, err
+				}
+				if data.MerchantRequestID != "" {
+					if err := assignUnique(ledger.merchantIDs, data.MerchantRequestID, paymentID, "MerchantRequestID"); err != nil {
+						return nil, err
+					}
+				}
+				if err := assignUnique(ledger.checkoutIDs, data.CheckoutRequestID, paymentID, "CheckoutRequestID"); err != nil {
+					return nil, err
+				}
+			case EventReconciliationMatched:
+				data, err := payloadAs[ReconciliationMatchedData](event)
+				if err != nil {
+					return nil, err
+				}
+				if err := assignUnique(ledger.statementLines, data.StatementLineID, paymentID, "statement line"); err != nil {
+					return nil, err
+				}
+			}
+		}
+		for _, evidence := range state.Evidence {
+			if err := assignUnique(ledger.receiptNumbers, evidence.ReceiptNumber, paymentID, "receipt number"); err != nil {
+				return nil, err
+			}
+			if evidence.Source == "statement" {
+				if err := assignUnique(ledger.statementLines, evidence.Reference, paymentID, "statement line"); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if state.ReceiptNumber != "" {
+			if err := assignUnique(ledger.receiptNumbers, state.ReceiptNumber, paymentID, "receipt number"); err != nil {
+				return nil, err
+			}
+		}
+		ledger.states[paymentID] = state.Clone()
+		orderStates[state.OrderReference] = append(orderStates[state.OrderReference], state)
+	}
+	for orderReference, states := range orderStates {
+		active := ""
+		for _, state := range states {
+			if state.Status == StatusFailed {
+				continue
+			}
+			if active != "" {
+				return nil, fmt.Errorf("order %q has multiple payments that are not finally failed", orderReference)
+			}
+			active = state.PaymentID
+		}
+		if active != "" {
+			ledger.orderReferences[orderReference] = active
+			continue
+		}
+		latest := states[0]
+		for _, state := range states[1:] {
+			if state.Sequence > 0 && state.LastRecordedAt.After(latest.LastRecordedAt) {
+				latest = state
+			}
+		}
+		ledger.orderReferences[orderReference] = latest.PaymentID
+	}
+	return ledger, nil
+}
+
+func (ledger *Ledger) Clone() *Ledger {
+	ledger.mu.RLock()
+	defer ledger.mu.RUnlock()
+	clone := &Ledger{
+		table:           ledger.table.clone(),
+		events:          make(map[string][]Event, len(ledger.events)),
+		states:          make(map[string]State, len(ledger.states)),
+		idempotencyKeys: cloneStringMap(ledger.idempotencyKeys),
+		orderReferences: cloneStringMap(ledger.orderReferences),
+		checkoutIDs:     cloneStringMap(ledger.checkoutIDs),
+		merchantIDs:     cloneStringMap(ledger.merchantIDs),
+		receiptNumbers:  cloneStringMap(ledger.receiptNumbers),
+		statementLines:  cloneStringMap(ledger.statementLines),
+	}
+	for paymentID, events := range ledger.events {
+		cloned := make([]Event, len(events))
+		for index, event := range events {
+			cloned[index] = cloneEvent(event)
+		}
+		clone.events[paymentID] = cloned
+	}
+	for paymentID, state := range ledger.states {
+		clone.states[paymentID] = state.Clone()
+	}
+	return clone
 }
 
 // CreateIntent is idempotent on IdempotencyKey. It returns created=false and
@@ -104,7 +241,7 @@ func (ledger *Ledger) Append(event Event) error {
 func (ledger *Ledger) appendLocked(event Event) error {
 	current, exists := ledger.states[event.PaymentID]
 	if !exists {
-		return fmt.Errorf("payment %q does not exist", event.PaymentID)
+		return fmt.Errorf("%w: %q", ErrPaymentNotFound, event.PaymentID)
 	}
 	if event.Type == EventPaymentIntentCreated {
 		return fmt.Errorf("payment intent can only be created once")
@@ -209,7 +346,7 @@ func (ledger *Ledger) AppendCallback(
 	defer ledger.mu.Unlock()
 	state, exists := ledger.states[paymentID]
 	if !exists {
-		return Event{}, fmt.Errorf("payment %q does not exist", paymentID)
+		return Event{}, fmt.Errorf("%w: %q", ErrPaymentNotFound, paymentID)
 	}
 	data.Duplicate = contains(state.CallbackHashes, data.RawPayloadHash)
 	event, err := NewEvent(
@@ -239,7 +376,7 @@ func (ledger *Ledger) AppendVerificationResult(
 	defer ledger.mu.Unlock()
 	state, exists := ledger.states[paymentID]
 	if !exists {
-		return Event{}, fmt.Errorf("payment %q does not exist", paymentID)
+		return Event{}, fmt.Errorf("%w: %q", ErrPaymentNotFound, paymentID)
 	}
 	data.Classification = ledger.table.Classify(data.ResultCode)
 	data.RuleSetVersion = ledger.table.Version
@@ -264,7 +401,7 @@ func (ledger *Ledger) State(paymentID string) (State, error) {
 	defer ledger.mu.RUnlock()
 	state, exists := ledger.states[paymentID]
 	if !exists {
-		return State{}, fmt.Errorf("payment %q does not exist", paymentID)
+		return State{}, fmt.Errorf("%w: %q", ErrPaymentNotFound, paymentID)
 	}
 	return state.Clone(), nil
 }
@@ -274,7 +411,7 @@ func (ledger *Ledger) Events(paymentID string) ([]Event, error) {
 	defer ledger.mu.RUnlock()
 	events, exists := ledger.events[paymentID]
 	if !exists {
-		return nil, fmt.Errorf("payment %q does not exist", paymentID)
+		return nil, fmt.Errorf("%w: %q", ErrPaymentNotFound, paymentID)
 	}
 	result := make([]Event, len(events))
 	for index, event := range events {
@@ -377,4 +514,23 @@ func sameIntent(state State, data PaymentIntentCreatedData) bool {
 func cloneEvent(event Event) Event {
 	event.Payload = append([]byte(nil), event.Payload...)
 	return event
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	clone := make(map[string]string, len(source))
+	for key, value := range source {
+		clone[key] = value
+	}
+	return clone
+}
+
+func assignUnique(index map[string]string, key, paymentID, label string) error {
+	if key == "" {
+		return nil
+	}
+	if existing, exists := index[key]; exists && existing != paymentID {
+		return fmt.Errorf("%s %q is assigned to both %q and %q", label, key, existing, paymentID)
+	}
+	index[key] = paymentID
+	return nil
 }

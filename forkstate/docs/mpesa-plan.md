@@ -1,6 +1,6 @@
 # Payguard M-Pesa Reliability Layer Plan
 
-Status: **Phase 0 complete; Phase 1 domain model implemented.**
+Status: **Phase 0 complete; Phase 1 implemented; Phase 2 in progress.**
 
 Working name: **payguard**. The project is currently the FORKSTATE Go module in
 `forkstate/` inside the `lampdev-hardened` repository. This plan covers that
@@ -216,16 +216,18 @@ sandbox, or modeled in Phase 6 documentation.
 
 ## Phase gates and planned verification
 
-1. **Phase 0 — audit and plan (current):** no code changes; obtain approval on
-   this plan and resolve the blocking questions below.
-2. **Phase 1 — domain model:** implement typed versioned events, reducer,
-   state machine, configurable result-code classifications, and invariant
-   tests. Keep unknown classifications fail-closed.
-3. **Phase 2 — intake, verify, poll:** implement durable callback intake,
-   neutral HTTP routes, Daraja interface/client and deterministic simulator,
-   bounded polling/backoff, and REST plus mirrored Go APIs. Add focused tests
-   for duplicate, missing, spoofed, delayed, out-of-order, 1037, retry, and
-   timeout behavior.
+1. **Phase 0 — audit and plan: complete.**
+2. **Phase 1 — domain model: complete.** Typed versioned events, deterministic
+   reducer, configurable result-code classifications, and invariant tests
+   are implemented. Unknown classifications fail closed.
+3. **Phase 2 — intake, verify, poll: in progress.** Durable per-payment
+   JSONL, rebuildable indexes, encrypted callback inbox, neutral token-path
+   callback handler, asynchronous processor, provider interface, simulator,
+   bounded polling/backoff, and authenticated REST/Go APIs are implemented.
+   The production Daraja adapter remains deferred until official request,
+   response, query, and callback-acknowledgment documentation is supplied.
+   Callback parsing follows the user-provided unofficial sample shape and is
+   not a claim of production compatibility.
 4. **Phase 3 — reconciliation:** configurable CSV mapping, receipt-first and
    amount/time/reference matching, duplicate/mismatch/orphan reports in CSV
    and JSON, and explicit T+1 settlement notes.
@@ -247,54 +249,56 @@ each phase reviewable and do not commit credentials.
 The final demo script must run all seven simulator failure modes and print
 each payment timeline, final state, and replay-equality proof/hash.
 
-### Phase 1 implementation boundary
+### Implemented Phase 2 boundary
 
-`internal/payment` now contains the typed event envelope, strict schema
-validation, deterministic reducer, result-code table loader, and an in-memory
-ledger/index used to exercise domain invariants. It is not yet connected to
-the durable JSONL store, HTTP intake, Daraja client, poller, or REST API; those
-remain later-phase work. Payment streams in this package are append-only for
-the lifetime of the process, but are not yet durable across process restarts.
+`internal/payment` now persists one versioned JSONL stream per payment through
+the shared store durability mechanisms. Startup replays streams and rebuilds
+identifier indexes; one process owns a data directory at a time. Callback
+bodies are AES-GCM encrypted in a restricted inbox, then removed only after a
+sanitized callback event and its history sidecar are durable. The callback
+handler returns an empty HTTP 200 after inbox persistence; this generic
+acknowledgment is modeled, not confirmed as the response Daraja requires.
 
-## Assumptions and open questions for approval
+The payment API requires an embedding-application authenticator. The resolved
+principal is recorded as the manual-resolution actor; authentication itself
+is intentionally outside this package. The polling and provider interfaces
+are operational with the deterministic simulator, but production OAuth/STK
+wire behavior remains blocked on official documentation.
 
-1. **Deployment concurrency:** Is one active payguard process per data
-   directory acceptable for the first release? If not, design a transactional
-   cross-process index/coordinator before Phase 1 instead of assuming
-   in-memory indexing is sufficient.
-2. **Raw callback retention:** Should raw callback bytes be encrypted and
-   retained after processing for audit, or deleted after the sanitized event
-   is durable? What retention period and key-management mechanism are
-   acceptable?
-3. **Official reference material:** Please provide/save the official Daraja
-   pages and M-Pesa Express detail page before implementing provider-specific
-   schemas or claiming code meanings. Is the attached Postman collection an
-   official version you want used as a supplementary source, and if so, which
-   Daraja version does it represent?
-4. **Ambiguous STK response:** When a request may have reached Daraja but no
-   Checkout ID was received, should the initial policy remain `NeedsReview`
-   with no retry until statement/manual resolution, or is there a documented
-   safe provider-side recovery path you want followed?
-5. **Result-code config:** Until official code tables are available, should
-   Phase 1 ship only a test fixture/config example marking codes unverified,
-   or should the service refuse to start without an operator-supplied table?
-6. **Confirmation delivery:** Is merchant polling of `GET /v1/payments/{id}`
-   sufficient initially, with idempotent downstream processing documented,
-   or is a webhook/outbox delivery contract also required in Phase 2?
-7. **Reconciliation source and timing:** Should CSV statements be the first
-   reconciliation input only, or should the separate Daraja Pull Transactions
-   API be included once its official behavior and STK coverage are confirmed?
-8. **Initial lifecycle/API scope:** The requested manual resolve endpoint
-   records an actor and reason. Should actor identity be supplied by the
-   embedding application (no built-in auth), or is an authentication layer
-   required in this initial local-service release?
-9. **Compatibility and release identity:** May Phase 1 introduce a new
-   incompatible payment storage format while preserving generic examples and
-   docs as legacy, and should the CLI/library be called `payguard` from the
-   first implementation or keep `forkstate` as the Go module/package identity
-   until a separate rename?
+## Decisions and remaining open questions
+
+1. **Deployment concurrency — resolved:** one active payguard process per
+   data directory is the initial target. Revisit only before enabling
+   multi-process deployments.
+2. **Raw callback retention — resolved:** AES-GCM encrypt the durable inbox
+   payload with an operator-provided 32-byte key and delete it after the
+   corresponding sanitized event is durably appended.
+3. **Official reference material — implementation policy resolved:**
+   defer production Daraja behavior until official pages and the M-Pesa
+   Express detail page are supplied. The attached Postman collection remains
+   supplementary and unverified.
+4. **Ambiguous STK response — initial policy set:** do not automatically
+   repeat an STK call after a potentially transmitted request. Keep the
+   payment unknown; without a CheckoutRequestID, move it to `NeedsReview` at
+   the configured final window. Revisit only if official docs establish a
+   safe recovery path.
+5. **Result-code config — resolved:** no production code table ships in the
+   package. Operators supply a provenance-bearing table; unlisted and
+   unverified codes classify as unknown and are verified/reviewed.
+6. **Confirmation delivery — initial policy set:** merchants poll the
+   authenticated payment GET endpoint and should process the stable payment
+   ID idempotently. No outbound webhook/outbox contract is included yet.
+7. **Reconciliation source — initial policy set:** CSV statements are first;
+   defer Pull Transactions until official coverage and paging behavior are
+   confirmed.
+8. **Manual-resolution identity — resolved:** the embedding application must
+   authenticate API requests and provide the actor principal. This package
+   does not provide user authentication.
+9. **Compatibility and release identity — open:** generic FORKSTATE APIs and
+   docs remain in place as legacy material; the module path remains
+   `github.com/Movineo/forkstate` until a separate rename decision.
 
 **Phase gate:** the Phase 0 review gate was cleared by the user's instruction
-to proceed. Phase 1 is complete. Resolve the relevant storage, privacy, and
-external-effect questions before implementing Phase 2; no Daraja behavior is
-assumed from the unofficial reference pack.
+to proceed. Phase 1 is complete and Phase 2 is underway. No production Daraja
+behavior is assumed from the unofficial reference pack; later phases remain
+gated on their listed evidence and validation requirements.

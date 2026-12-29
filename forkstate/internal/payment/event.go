@@ -428,3 +428,19 @@ func normalizeMSISDN(msisdn string) string {
 	}
 	return digits.String()
 }
+
+func normalizeKenyanMSISDN(msisdn string) (string, error) {
+	for _, character := range msisdn {
+		if (character >= '0' && character <= '9') ||
+			character == '+' || character == ' ' || character == '(' ||
+			character == ')' || character == '-' || character == '.' {
+			continue
+		}
+		return "", fmt.Errorf("MSISDN contains an unsupported character")
+	}
+	normalized := normalizeMSISDN(msisdn)
+	if len(normalized) != 12 || !strings.HasPrefix(normalized, "254") {
+		return "", fmt.Errorf("MSISDN must be a Kenyan 254XXXXXXXXX number")
+	}
+	return normalized, nil
+}
