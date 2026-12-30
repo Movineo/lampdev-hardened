@@ -7,3 +7,10 @@ banking-demo/
 
 # Temporary build output
 /bin/
+
+# Payguard operations console
+/web/node_modules/
+/web/dist/
+/web/.eslintcache
+/web/.tsbuildinfo
+/internal/ui/dist/
