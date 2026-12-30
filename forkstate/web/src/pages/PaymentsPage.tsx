@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, type Payment, type PaymentListFilters } from "../api";
+import { CopyButton } from "../components/CopyButton";
 import { PaymentStatePill, UnverifiedCodeBadge } from "../components/PaymentStatePill";
 import { usePayguard } from "../App";
+import { ageLabel, formatAmount } from "../format";
 
 const statusOptions = [
   ["intent_created", "Created"],
@@ -17,16 +19,6 @@ const statusOptions = [
   ["needs_review", "Needs review"],
 ] as const;
 
-function formatAmount(amount: number): string {
-  return new Intl.NumberFormat("en-KE", {
-    style: "currency",
-    currency: "KES",
-    currencyDisplay: "code",
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(amount);
-}
-
 function endOfNairobiDay(value: string): number | undefined {
   const timestamp = Date.parse(
     /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -34,17 +26,6 @@ function endOfNairobiDay(value: string): number | undefined {
       : value,
   );
   return Number.isNaN(timestamp) ? undefined : timestamp;
-}
-
-function ageLabel(createdAt: string, now = Date.now()): string {
-  const elapsed = Math.max(0, now - Date.parse(createdAt));
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 1) return "Under 1 min";
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ${minutes % 60}m`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ${hours % 24}h`;
 }
 
 function useQueryFilters(
@@ -120,43 +101,6 @@ function LoadingRows() {
         </tbody>
       </table>
     </div>
-  );
-}
-
-function CopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState(false);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setCopyError(false);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      setCopyError(true);
-    }
-  }
-
-  return (
-    <button
-      aria-label={`Copy ${label}`}
-      className="copy-button"
-      onClick={(event) => {
-        event.stopPropagation();
-        void copy();
-      }}
-      onKeyDown={(event) => event.stopPropagation()}
-      onMouseDown={(event) => event.stopPropagation()}
-      title={copyError ? "Clipboard access was blocked" : copied ? "Copied" : `Copy ${label}`}
-      type="button"
-    >
-      <svg aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" viewBox="0 0 16 16">
-        <rect height="9.5" rx="1.5" width="8.5" x="5.5" y="4.5" />
-        <path d="M10.5 2.5h-7a1 1 0 0 0-1 1v8" />
-      </svg>
-      <span className="sr-only">{copyError ? "Copy failed" : copied ? "Copied" : "Copy"}</span>
-    </button>
   );
 }
 

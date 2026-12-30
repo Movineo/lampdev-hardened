@@ -58,6 +58,10 @@ export interface PaymentTimelineResponse {
   events: TimelineEvent[];
 }
 
+export interface SessionResponse {
+  principal: string;
+}
+
 export interface ResolvePaymentRequest {
   decision: "confirm" | "fail" | "needs_review";
   reason: string;
@@ -104,6 +108,7 @@ export interface PayguardApi {
   listPayments(filters: PaymentListFilters): Promise<PaymentListResponse>;
   getPayment(id: string): Promise<PaymentDetailResponse>;
   getTimeline(id: string): Promise<PaymentTimelineResponse>;
+  getSession(): Promise<SessionResponse>;
   resolvePayment(
     id: string,
     resolution: ResolvePaymentRequest,
@@ -151,6 +156,10 @@ export class HttpPayguardApi implements PayguardApi {
 
   getTimeline(id: string): Promise<PaymentTimelineResponse> {
     return this.request(`/v1/payments/${encodeURIComponent(id)}/timeline`);
+  }
+
+  getSession(): Promise<SessionResponse> {
+    return this.request("/v1/session");
   }
 
   resolvePayment(

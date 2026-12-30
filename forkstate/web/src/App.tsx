@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { HttpPayguardApi, type PayguardApi } from "./api";
+import { PaymentDetailPage } from "./pages/PaymentDetailPage";
 import { PaymentsPage } from "./pages/PaymentsPage";
 
 type Theme = "system" | "light" | "dark";
@@ -336,10 +337,7 @@ export function App() {
       >
         <Routes>
           <Route element={<PaymentsPage />} path="/payments" />
-          <Route
-            element={<ComingSoon name="Payment details" />}
-            path="/payments/:id"
-          />
+          <Route element={<PaymentDetailPage />} path="/payments/:id" />
           <Route element={<ComingSoon name="Needs review" />} path="/review-queue" />
           <Route element={<ComingSoon name="Reconciliation" />} path="/reconciliation" />
           <Route element={<ComingSoon name="Replay and verify" />} path="/replay" />

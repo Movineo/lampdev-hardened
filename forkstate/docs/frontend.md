@@ -1,8 +1,9 @@
 # Payguard operations console — frontend plan
 
-**Status: Phase 1 complete.** The shell, in-memory API authentication, theme
-controls, typed API client, Vite mock API, and Payments list are implemented.
-Later screens, tests, and Go embedding remain out of scope until their phases.
+**Status: Phases 1 and 2 complete.** The shell, in-memory API authentication,
+theme controls, typed API client, fixture-backed Vite API, Payments list, and
+payment-detail workflow are implemented. Later operations screens, UI tests,
+and Go embedding remain for their planned phases.
 
 ## Product boundary
 
@@ -55,12 +56,12 @@ PayguardApp
 │   │           │   ├── QuickFilters
 │   │           │   └── PaymentsTable
 │   │           ├── PaymentDetailPage
-│   │           │   ├── PaymentSummary
-│   │           │   ├── ReleaseDecision
-│   │           │   ├── EventHistory
+│   │           │   ├── SummaryPanel
+│   │           │   ├── ReleaseAnswer
+│   │           │   ├── PaymentTimeline
 │   │           │   │   ├── TimelineView
 │   │           │   │   └── CompactEventTable
-│   │           │   ├── VerificationAttempts
+│   │           │   ├── VerificationPanel
 │   │           │   ├── IntegrityPanel
 │   │           │   └── ResolveDialog
 │   │           ├── ReviewQueuePage
@@ -95,9 +96,10 @@ the URL; theme is the only persisted browser preference.
 | Route | Screen |
 |---|---|
 | `/ui/payments` | Payment list, filters, quick filters, cursor paging |
-| `/ui/payments/:id` | Payment summary and event-history tab |
+| `/ui/payments/:id` | Payment summary and release answer |
+| `/ui/payments/:id?tab=history` | Redacted ordered event timeline or compact table |
 | `/ui/payments/:id?tab=verification` | Verification attempts |
-| `/ui/payments/:id?tab=integrity` | Event/history hashes and replay action |
+| `/ui/payments/:id?tab=integrity` | History-hash comparison and replay action |
 | `/ui/payments/:id?tab=actions` | Append-only manual resolution |
 | `/ui/review-queue` | Oldest Needs review payments first |
 | `/ui/reconciliation` | CSV upload, mapping, results, exports |
@@ -174,10 +176,12 @@ result-code configuration. The production implementation uses same-origin
 Normalize API errors to `{ message, requestId?, status }`.
 
 The mock mode is a small Vite development-server middleware using local
-fixtures, not a production mock endpoint. Phase 1 implements authenticated
-payment-list filtering and cursor pagination; the seven named failure-mode
-fixtures are included. Later phases add their corresponding mock API routes.
-The mock server and fixtures contain no real customer data or credentials.
+fixtures, not a production mock endpoint. It implements authenticated list,
+detail, timeline, session, replay, and resolution routes. A mock resolution
+appends events to in-memory fixture history and updates that fixture's state;
+it never edits or deletes history. The seven named failure-mode fixtures are
+included. The mock server and fixtures contain no real customer data or
+credentials. Other operations-screen mock routes are added in Phase 3.
 
 ## Vite, embedding, and dependencies
 
@@ -214,7 +218,7 @@ small fixture API for both local demo and Playwright.
 1. **Phase 0 — plan:** completed; see this document and
    [frontend-api-needs.md](frontend-api-needs.md).
 2. **Phase 1 — shell, theme, API client, mock server, Payments list:** complete.
-3. **Phase 2 — detail, event history, verification, integrity, resolution.**
+3. **Phase 2 — detail, event history, verification, integrity, resolution:** complete.
 4. **Phase 3 — review queue, reconciliation, replay, health, config.**
 5. **Phase 4 — component and Playwright tests, axe checks, bundle budget,
    `go:embed` integration, CI and docs.**
@@ -223,11 +227,12 @@ Each implementation phase gets a small commit. Before each phase commit run
 frontend typecheck/lint/tests/build and Go build/vet/race tests. Phase 4 must
 also run one Playwright smoke test per screen and axe on every screen.
 
-## Running the Phase 1 demo
+## Running the Phase 2 demo
 
 From `web/`, run `npm install` followed by `npm run dev` and open the printed
 `/ui/` URL. Select **Open local demo** to use the Vite fixture API without a
 backend. The bearer token entered for a live API connection remains only in
 React memory; only the `payguard-theme` preference is stored in localStorage.
-`npm run build` typechecks and writes static assets to
-`internal/ui/dist/`; Go embedding is reserved for Phase 4.
+Open a payment to inspect its event history, verification attempts, integrity,
+and append-only resolution flow. `npm run build` typechecks and writes static
+assets to `internal/ui/dist/`; Go embedding is reserved for Phase 4.
