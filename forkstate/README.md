@@ -132,3 +132,4 @@ known limitations, and release blockers are recorded in:
 - [Branch lifecycle](docs/branching.md)
 - [Compatibility and transfer](docs/compatibility.md)
 - [Performance](docs/performance.md)
+- [Deployment and release gates](docs/deployment.md)

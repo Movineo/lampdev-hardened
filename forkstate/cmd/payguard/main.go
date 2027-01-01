@@ -1,13 +1,25 @@
 package main
 
 import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Movineo/forkstate/internal/payment"
@@ -31,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("demo accepts no arguments")
 		}
 		return payment.RunFailureModeDemo(stdout)
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
 	case "payment":
 		if len(args) != 3 || args[1] != "timeline" {
 			return fmt.Errorf("usage: payguard payment timeline <id>")
@@ -310,5 +324,272 @@ func printUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  reconcile --statement file.csv [mapping flags]")
 	fmt.Fprintln(writer, "  doctor [--pending-for 15m]")
 	fmt.Fprintln(writer, "  demo")
+	fmt.Fprintln(writer, "  serve")
 	fmt.Fprintln(writer, "Persistent commands read PAYGUARD_DATA_DIR and PAYGUARD_RESULT_CODES.")
+}
+
+func runServe(args []string, stdout, stderr io.Writer) (returnErr error) {
+	if len(args) != 0 {
+		return fmt.Errorf("serve accepts no arguments")
+	}
+	secretsDirectory := strings.TrimSpace(os.Getenv("PAYGUARD_SECRETS_DIR"))
+	if secretsDirectory == "" {
+		secretsDirectory = "/run/secrets"
+	}
+	readSecret := func(name string) (string, error) {
+		data, err := os.ReadFile(filepath.Join(secretsDirectory, name))
+		if err != nil {
+			return "", fmt.Errorf("read secret %s: %w", name, err)
+		}
+		value := strings.TrimSpace(string(data))
+		if value == "" {
+			return "", fmt.Errorf("secret %s is empty", name)
+		}
+		return value, nil
+	}
+	key, err := readSecret("daraja-consumer-key")
+	if err != nil {
+		return err
+	}
+	secret, err := readSecret("daraja-consumer-secret")
+	if err != nil {
+		return err
+	}
+	passkey, err := readSecret("daraja-passkey")
+	if err != nil {
+		return err
+	}
+
+	dataDirectory := strings.TrimSpace(os.Getenv("PAYGUARD_DATA_DIR"))
+	rulesPath := strings.TrimSpace(os.Getenv("PAYGUARD_RESULT_CODES"))
+	if dataDirectory == "" || rulesPath == "" {
+		return fmt.Errorf("set PAYGUARD_DATA_DIR and PAYGUARD_RESULT_CODES")
+	}
+	rulesFile, err := os.Open(rulesPath)
+	if err != nil {
+		return fmt.Errorf("open result-code configuration: %w", err)
+	}
+	table, err := payment.LoadResultCodeTable(rulesFile)
+	closeErr := rulesFile.Close()
+	if err := errors.Join(err, closeErr); err != nil {
+		return err
+	}
+	repository, err := payment.OpenRepository(dataDirectory, table)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := repository.Close(); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close payment repository: %w", err))
+		}
+	}()
+
+	var environment payment.DarajaEnvironment
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DARAJA_ENVIRONMENT"))) {
+	case "sandbox":
+		environment = payment.DarajaSandbox
+	case "production":
+		environment = payment.DarajaProduction
+	default:
+		return fmt.Errorf("DARAJA_ENVIRONMENT must be explicitly set to sandbox or production")
+	}
+	baseURL := strings.TrimSpace(os.Getenv("DARAJA_BASE_URL"))
+	if baseURL != "" {
+		parsedBaseURL, err := url.ParseRequestURI(baseURL)
+		if err != nil || parsedBaseURL.Scheme != "https" ||
+			parsedBaseURL.Hostname() == "" || parsedBaseURL.User != nil ||
+			parsedBaseURL.Path != "" && parsedBaseURL.Path != "/" ||
+			parsedBaseURL.RawQuery != "" || parsedBaseURL.Fragment != "" {
+			return fmt.Errorf("DARAJA_BASE_URL must be an HTTPS URL without user information")
+		}
+	}
+	provider, err := payment.NewDarajaClient(payment.DarajaConfig{
+		Environment:       environment,
+		ConsumerKey:       key,
+		ConsumerSecret:    secret,
+		Passkey:           passkey,
+		BusinessShortCode: strings.TrimSpace(os.Getenv("DARAJA_BUSINESS_SHORTCODE")),
+		TransactionType:   strings.TrimSpace(os.Getenv("DARAJA_TRANSACTION_TYPE")),
+		AccountReference:  strings.TrimSpace(os.Getenv("DARAJA_ACCOUNT_REFERENCE")),
+		TransactionDesc:   strings.TrimSpace(os.Getenv("DARAJA_TRANSACTION_DESC")),
+		BaseURL:           baseURL,
+	})
+	if err != nil {
+		return err
+	}
+	callbackToken, err := readSecret("payguard-callback-token")
+	if err != nil {
+		return err
+	}
+	if !isHexToken(callbackToken) {
+		return fmt.Errorf("payguard callback token must be 64 hexadecimal characters")
+	}
+	callbackURL := strings.TrimSpace(os.Getenv("PAYGUARD_CALLBACK_URL"))
+	parsedCallbackURL, err := url.ParseRequestURI(callbackURL)
+	if err != nil || parsedCallbackURL.Scheme != "https" ||
+		parsedCallbackURL.Hostname() == "" || parsedCallbackURL.User != nil ||
+		parsedCallbackURL.RawQuery != "" || parsedCallbackURL.Fragment != "" ||
+		parsedCallbackURL.Path != "/webhooks/stk/"+callbackToken {
+		return fmt.Errorf("PAYGUARD_CALLBACK_URL must be HTTPS and end with the configured callback token path")
+	}
+	msisdnHMACKey, err := readSecret("payguard-msisdn-hmac-key")
+	if err != nil {
+		return err
+	}
+	hmacKey := []byte(msisdnHMACKey)
+	if len(hmacKey) < 32 {
+		return fmt.Errorf("payguard MSISDN HMAC key must contain at least 32 bytes")
+	}
+	callbackInboxKeyText, err := readSecret("payguard-encryption-key")
+	if err != nil {
+		return err
+	}
+	callbackInboxKey, err := base64.StdEncoding.DecodeString(callbackInboxKeyText)
+	if err != nil || len(callbackInboxKey) != 32 {
+		return fmt.Errorf("payguard callback encryption key must be base64 encoding exactly 32 bytes")
+	}
+	inbox, err := payment.OpenCallbackInbox(filepath.Join(dataDirectory, "callback-inbox"), callbackInboxKey)
+	if err != nil {
+		return err
+	}
+	service := &payment.PaymentService{
+		Repository:    repository,
+		Provider:      provider,
+		MSISDNHMACKey: hmacKey,
+		CallbackURL:   callbackURL,
+	}
+	health := &payment.RuntimeHealth{}
+	bearerToken, err := readSecret("payguard-api-bearer-token")
+	if err != nil {
+		return err
+	}
+	if len(bearerToken) < 32 {
+		return fmt.Errorf("Payguard API bearer token must contain at least 32 bytes")
+	}
+	operatorPrincipal := strings.TrimSpace(os.Getenv("PAYGUARD_OPERATOR_PRINCIPAL"))
+	if operatorPrincipal == "" {
+		return fmt.Errorf("PAYGUARD_OPERATOR_PRINCIPAL must identify the configured API operator")
+	}
+	apiHandler, err := payment.NewAPIHandler(service, payment.APIHandlerConfig{
+		Inbox:  inbox,
+		Health: health,
+		Authenticate: func(request *http.Request) (string, error) {
+			authorization := strings.TrimSpace(request.Header.Get("Authorization"))
+			const prefix = "Bearer "
+			if !strings.HasPrefix(authorization, prefix) ||
+				subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(authorization, prefix)), []byte(bearerToken)) != 1 {
+				return "", fmt.Errorf("bearer authentication failed")
+			}
+			return operatorPrincipal, nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	callbackConfig := payment.CallbackHTTPConfig{
+		SecretToken: callbackToken,
+		OnAccepted:  health.RecordCallback,
+	}
+	if raw := strings.TrimSpace(os.Getenv("PAYGUARD_CALLBACK_DISABLE_IP_FILTER")); raw != "" {
+		disableIPFilter, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("PAYGUARD_CALLBACK_DISABLE_IP_FILTER must be true or false")
+		}
+		if disableIPFilter {
+			callbackConfig.AllowedIPs = []net.IP{}
+			slog.Warn("callback source IP filtering disabled; callback data still requires independent verification")
+		}
+	}
+
+	callbackHandler, err := payment.NewCallbackHTTPHandler(inbox, callbackConfig)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", apiHandler)
+	mux.Handle("/webhooks/", callbackHandler)
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		processor := &payment.CallbackProcessor{Repository: repository, Inbox: inbox, MSISDNHMACKey: hmacKey}
+		if err := processor.Run(ctx, 5*time.Second, func(err error) { slog.Error("process callbacks", "error", err) }); err != nil {
+			slog.Error("callback processor stopped", "error", err)
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		poller := &payment.Poller{
+			Service:      service,
+			Health:       health,
+			InitialDelay: 10 * time.Second,
+			BaseBackoff:  15 * time.Second,
+			MaxBackoff:   2 * time.Minute,
+			FinalWindow:  15 * time.Minute,
+		}
+		if err := poller.Run(ctx, 5*time.Second, func(err error) {
+			slog.Error("poll payments", "error", err)
+		}); err != nil {
+			slog.Error("payment poller stopped", "error", err)
+		}
+	}()
+
+	address := strings.TrimSpace(os.Getenv("PAYGUARD_LISTEN_ADDR"))
+	if address == "" {
+		address = ":8080"
+	}
+	slog.Info("starting payguard service", "address", address)
+	server := &http.Server{
+		Addr:              address,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+	serveError := make(chan error, 1)
+	go func() {
+		serveError <- server.ListenAndServe()
+	}()
+	select {
+	case err := <-serveError:
+		cancel()
+		workers.Wait()
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("serve Payguard HTTP: %w", err)
+	case <-ctx.Done():
+		shutdownContext, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer shutdownCancel()
+		shutdownErr := server.Shutdown(shutdownContext)
+		cancel()
+		workers.Wait()
+		if shutdownErr != nil {
+			_ = server.Close()
+			return fmt.Errorf("shut down Payguard HTTP: %w", shutdownErr)
+		}
+		if err := <-serveError; !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve Payguard HTTP during shutdown: %w", err)
+		}
+		return nil
+	}
+}
+
+func isHexToken(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= '0' && char <= '9') &&
+			!(char >= 'a' && char <= 'f') &&
+			!(char >= 'A' && char <= 'F') {
+			return false
+		}
+	}
+	return true
 }

@@ -2,8 +2,9 @@
 .forkstate/
 banking-demo/
 
-# Local compiled executable
+# Local compiled executables
 /forkstate
+/payguard
 
 # Temporary build output
 /bin/

@@ -26,6 +26,12 @@ COPY quadlets/mariadb-data.volume /usr/share/containers/systemd/mariadb-data.vol
 COPY quadlets/mariadb.container /usr/share/containers/systemd/mariadb.container
 COPY quadlets/php-fpm.container /usr/share/containers/systemd/php-fpm.container
 COPY quadlets/httpd.container /usr/share/containers/systemd/httpd.container
+COPY quadlets/payguard.container /usr/share/containers/systemd/payguard.container
+COPY output/payguard-image.tar /usr/share/payguard/payguard-image.tar
+COPY systemd/payguard-image-load.service /usr/lib/systemd/system/payguard-image-load.service
+COPY forkstate/config/result-codes.json /etc/payguard/result-codes.json
+COPY forkstate/deploy/payguard.env.example /etc/payguard/payguard.env.example
+RUN systemctl enable payguard-image-load.service
 
 # Copy secret provisioning script
 COPY setup-secrets.sh /usr/local/bin/setup-secrets.sh

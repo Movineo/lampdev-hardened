@@ -78,6 +78,8 @@ export interface ReviewQueueItem {
 export interface ReconciliationResponse {
   id: string;
   status: string;
+  created_at?: string;
+  report?: Record<string, unknown>;
 }
 
 export interface ReplayVerificationResponse {
@@ -95,6 +97,7 @@ export interface HealthResponse {
   queue_depth: number;
   unknown_count: number;
   stuck_count: number;
+  review_queue_depth?: number;
 }
 
 export interface ResultCodeRule {
@@ -114,7 +117,7 @@ export interface PayguardApi {
     resolution: ResolvePaymentRequest,
   ): Promise<PaymentDetailResponse>;
   getReviewQueue(): Promise<ReviewQueueItem[]>;
-  createReconciliation(file: File): Promise<ReconciliationResponse>;
+  createReconciliation(file: File, timeLayout?: string): Promise<ReconciliationResponse>;
   getReconciliation(id: string): Promise<ReconciliationResponse>;
   verifyReplay(day: string): Promise<ReplayVerificationResponse>;
   getHealth(): Promise<HealthResponse>;
@@ -176,9 +179,10 @@ export class HttpPayguardApi implements PayguardApi {
     return this.request("/v1/review-queue");
   }
 
-  createReconciliation(file: File): Promise<ReconciliationResponse> {
+  createReconciliation(file: File, timeLayout = "2006-01-02 15:04:05"): Promise<ReconciliationResponse> {
     const form = new FormData();
     form.set("statement", file);
+    form.set("time_layout", timeLayout);
     return this.request("/v1/reconciliations", {
       method: "POST",
       body: form,

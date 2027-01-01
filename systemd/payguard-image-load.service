@@ -1,0 +1,11 @@
+[Unit]
+Description=Load the Payguard application image
+Before=payguard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman load -i /usr/share/payguard/payguard-image.tar
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

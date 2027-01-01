@@ -46,3 +46,18 @@ func TestRunRejectsMissingPaymentArguments(t *testing.T) {
 		t.Fatal("missing payment ID unexpectedly succeeded")
 	}
 }
+
+func TestIsHexTokenRequiresURLSafe256BitToken(t *testing.T) {
+	if !isHexToken(strings.Repeat("a", 64)) {
+		t.Fatal("valid 256-bit hex callback token rejected")
+	}
+	for _, token := range []string{
+		strings.Repeat("a", 63),
+		strings.Repeat("a", 64) + "a",
+		strings.Repeat("g", 64),
+	} {
+		if isHexToken(token) {
+			t.Fatalf("invalid callback token accepted: %q", token)
+		}
+	}
+}

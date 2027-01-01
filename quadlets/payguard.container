@@ -1,0 +1,33 @@
+[Unit]
+Description=Payguard payment reliability service
+Requires=lamp.network lamp-secrets.service payguard-image-load.service
+After=lamp.network lamp-secrets.service payguard-image-load.service
+
+[Container]
+Image=localhost/payguard:latest
+ContainerName=payguard
+Network=lamp.network
+# Map the data directory for persistent event logs
+Volume=/var/lib/payguard:/var/lib/payguard:Z,U
+Volume=/etc/payguard/result-codes.json:/etc/payguard/result-codes.json:Z,ro
+# Podman secrets for Daraja credentials
+Secret=daraja-consumer-key
+Secret=daraja-consumer-secret
+Secret=daraja-passkey
+Secret=payguard-encryption-key
+Secret=payguard-msisdn-hmac-key
+Secret=payguard-api-bearer-token
+Secret=payguard-callback-token
+EnvironmentFile=/etc/payguard/payguard.env
+# Environment variables
+Environment=PAYGUARD_DATA_DIR=/var/lib/payguard
+Environment=PAYGUARD_RESULT_CODES=/etc/payguard/result-codes.json
+Environment=PAYGUARD_SECRETS_DIR=/run/secrets
+ReadOnly=true
+
+[Service]
+Restart=always
+ExecCondition=/usr/bin/test -s /etc/payguard/payguard.env
+
+[Install]
+WantedBy=multi-user.target default.target

@@ -4,11 +4,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
+// RuntimeHealth records poller and callback timestamps for the operations console.
+// It never stores token or callback payload contents.
+type RuntimeHealth struct {
+	mu           sync.Mutex
+	lastPollAt   time.Time
+	lastPollErr  error
+	lastCallback time.Time
+}
+
+func (health *RuntimeHealth) RecordPoll(at time.Time, err error) {
+	if health == nil {
+		return
+	}
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	health.lastPollAt = at.UTC()
+	health.lastPollErr = err
+}
+
+func (health *RuntimeHealth) RecordCallback(at time.Time) {
+	if health == nil {
+		return
+	}
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	health.lastCallback = at.UTC()
+}
+
+func (health *RuntimeHealth) Snapshot() (lastPollAt time.Time, lastPollErr error, lastCallback time.Time) {
+	if health == nil {
+		return time.Time{}, nil, time.Time{}
+	}
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	return health.lastPollAt, health.lastPollErr, health.lastCallback
+}
+
 type Poller struct {
 	Service      *PaymentService
+	Health       *RuntimeHealth
 	InitialDelay time.Duration
 	BaseBackoff  time.Duration
 	MaxBackoff   time.Duration
@@ -92,6 +131,7 @@ func (poller *Poller) PollOnce(ctx context.Context, now time.Time) error {
 			pollErrors = errors.Join(pollErrors, fmt.Errorf("verify payment %s: %w", paymentID, err))
 		}
 	}
+	poller.Health.RecordPoll(now, pollErrors)
 	return pollErrors
 }
 

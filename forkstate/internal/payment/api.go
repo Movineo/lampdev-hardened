@@ -1,6 +1,9 @@
 package payment
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,6 +19,8 @@ type APIAuthenticator func(*http.Request) (principal string, err error)
 
 type APIHandlerConfig struct {
 	Authenticate APIAuthenticator
+	Inbox        *CallbackInbox
+	Health       *RuntimeHealth
 }
 
 func NewAPIHandler(service *PaymentService, config APIHandlerConfig) (http.Handler, error) {
@@ -24,28 +30,57 @@ func NewAPIHandler(service *PaymentService, config APIHandlerConfig) (http.Handl
 	if config.Authenticate == nil {
 		return nil, fmt.Errorf("payment API requires an authenticator")
 	}
-	handler := &apiHandler{service: service, authenticate: config.Authenticate}
+	handler := &apiHandler{
+		service:      service,
+		authenticate: config.Authenticate,
+		inbox:        config.Inbox,
+		health:       config.Health,
+		reports:      make(map[string]storedReconciliation),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/payments", handler.createPayment)
+	mux.HandleFunc("GET /v1/payments", handler.listPayments)
 	mux.HandleFunc("GET /v1/payments/{id}", handler.getPayment)
 	mux.HandleFunc("GET /v1/payments/{id}/timeline", handler.getTimeline)
 	mux.HandleFunc("POST /v1/payments/{id}/resolve", handler.resolvePayment)
-	return mux, nil
+	mux.HandleFunc("GET /v1/session", handler.getSession)
+	mux.HandleFunc("GET /v1/review-queue", handler.getReviewQueue)
+	mux.HandleFunc("POST /v1/reconciliations", handler.createReconciliation)
+	mux.HandleFunc("GET /v1/reconciliations/{id}", handler.getReconciliation)
+	mux.HandleFunc("GET /v1/replay/verify", handler.verifyReplay)
+	mux.HandleFunc("GET /v1/health", handler.getHealth)
+	mux.HandleFunc("GET /v1/config/result-codes", handler.getResultCodes)
+	return withRequestID(mux), nil
 }
 
 type apiHandler struct {
 	service      *PaymentService
 	authenticate APIAuthenticator
+	inbox        *CallbackInbox
+	health       *RuntimeHealth
+
+	reportMu sync.Mutex
+	reports  map[string]storedReconciliation
+}
+
+type storedReconciliation struct {
+	ID        string               `json:"id"`
+	Status    string               `json:"status"`
+	CreatedAt time.Time            `json:"created_at"`
+	Report    ReconciliationReport `json:"report"`
 }
 
 type paymentView struct {
-	ID                string `json:"id"`
-	OrderReference    string `json:"order_reference"`
-	AmountKES         int64  `json:"amount_kes"`
-	MSISDNMasked      string `json:"msisdn_masked"`
-	Status            Status `json:"status"`
-	CheckoutRequestID string `json:"checkout_request_id,omitempty"`
-	ReceiptNumber     string `json:"receipt_number,omitempty"`
+	ID                string    `json:"id"`
+	OrderReference    string    `json:"order_reference"`
+	AmountKES         int64     `json:"amount_kes"`
+	MSISDNMasked      string    `json:"msisdn_masked"`
+	Status            Status    `json:"status"`
+	CheckoutRequestID string    `json:"checkout_request_id,omitempty"`
+	ReceiptNumber     string    `json:"receipt_number,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	ResultCode        string    `json:"result_code,omitempty"`
+	ResultDescription string    `json:"result_description,omitempty"`
 }
 
 type paymentResponse struct {
@@ -60,6 +95,7 @@ type timelineEvent struct {
 	RecordedAt    time.Time       `json:"recorded_at"`
 	Type          EventType       `json:"type"`
 	Payload       json.RawMessage `json:"payload"`
+	Hash          string          `json:"hash,omitempty"`
 }
 
 type timelineResponse struct {
@@ -81,7 +117,8 @@ type resolvePaymentBody struct {
 }
 
 type apiError struct {
-	Error string `json:"error"`
+	Error     string `json:"error"`
+	RequestID string `json:"requestId"`
 }
 
 func (handler *apiHandler) createPayment(writer http.ResponseWriter, request *http.Request) {
@@ -90,20 +127,20 @@ func (handler *apiHandler) createPayment(writer http.ResponseWriter, request *ht
 	}
 	idempotencyKey := request.Header.Get("Idempotency-Key")
 	if strings.TrimSpace(idempotencyKey) == "" {
-		writeAPIError(writer, http.StatusBadRequest, "Idempotency-Key is required")
+		writeAPIError(writer, request, http.StatusBadRequest, "Idempotency-Key is required")
 		return
 	}
 	var body createPaymentBody
 	if err := decodeAPIJSON(writer, request, &body); err != nil {
-		writeAPIError(writer, http.StatusBadRequest, err.Error())
+		writeAPIError(writer, request, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(body.OrderReference) == "" || body.AmountKES <= 0 {
-		writeAPIError(writer, http.StatusBadRequest, "order_reference, positive amount_kes, and a Kenyan MSISDN are required")
+		writeAPIError(writer, request, http.StatusBadRequest, "order_reference, positive amount_kes, and a Kenyan MSISDN are required")
 		return
 	}
 	if _, err := normalizeKenyanMSISDN(body.MSISDN); err != nil {
-		writeAPIError(writer, http.StatusBadRequest, "order_reference, positive amount_kes, and a Kenyan MSISDN are required")
+		writeAPIError(writer, request, http.StatusBadRequest, "order_reference, positive amount_kes, and a Kenyan MSISDN are required")
 		return
 	}
 	state, err := handler.service.CreatePayment(request.Context(), CreatePaymentRequest{
@@ -113,12 +150,12 @@ func (handler *apiHandler) createPayment(writer http.ResponseWriter, request *ht
 		MSISDN:         body.MSISDN,
 	})
 	if err != nil && state.PaymentID == "" {
-		writeAPIError(writer, http.StatusInternalServerError, "payment could not be durably created")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment could not be durably created")
 		return
 	}
 	response, responseErr := handler.paymentResponse(state)
 	if responseErr != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment history verification failed")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment history verification failed")
 		return
 	}
 	if err != nil {
@@ -139,16 +176,16 @@ func (handler *apiHandler) getPayment(writer http.ResponseWriter, request *http.
 	}
 	state, err := handler.service.Repository.State(request.PathValue("id"))
 	if errors.Is(err, ErrPaymentNotFound) {
-		writeAPIError(writer, http.StatusNotFound, "payment not found")
+		writeAPIError(writer, request, http.StatusNotFound, "payment not found")
 		return
 	}
 	if err != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment state could not be read")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment state could not be read")
 		return
 	}
 	response, err := handler.paymentResponse(state)
 	if err != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment history verification failed")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment history verification failed")
 		return
 	}
 	writeJSON(writer, response)
@@ -161,20 +198,20 @@ func (handler *apiHandler) getTimeline(writer http.ResponseWriter, request *http
 	paymentID := request.PathValue("id")
 	events, err := handler.service.Repository.Events(paymentID)
 	if errors.Is(err, ErrPaymentNotFound) {
-		writeAPIError(writer, http.StatusNotFound, "payment not found")
+		writeAPIError(writer, request, http.StatusNotFound, "payment not found")
 		return
 	}
 	if err != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment timeline could not be read")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment timeline could not be read")
 		return
 	}
 	if err := handler.service.Repository.VerifyHistory(paymentID); err != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment history verification failed")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment history verification failed")
 		return
 	}
 	hash, err := handler.service.Repository.HistoryHash(paymentID)
 	if err != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment history hash could not be calculated")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment history hash could not be calculated")
 		return
 	}
 	timeline := timelineResponse{
@@ -185,7 +222,7 @@ func (handler *apiHandler) getTimeline(writer http.ResponseWriter, request *http
 	for _, event := range events {
 		payload, err := sanitizedPayload(event)
 		if err != nil {
-			writeAPIError(writer, http.StatusInternalServerError, "payment timeline contains an invalid event")
+			writeAPIError(writer, request, http.StatusInternalServerError, "payment timeline contains an invalid event")
 			return
 		}
 		timeline.Events = append(timeline.Events, timelineEvent{
@@ -194,6 +231,7 @@ func (handler *apiHandler) getTimeline(writer http.ResponseWriter, request *http
 			RecordedAt:    event.RecordedAt,
 			Type:          event.Type,
 			Payload:       payload,
+			Hash:          eventDigest(event),
 		})
 	}
 	writeJSON(writer, timeline)
@@ -207,13 +245,13 @@ func (handler *apiHandler) resolvePayment(writer http.ResponseWriter, request *h
 	paymentID := request.PathValue("id")
 	var body resolvePaymentBody
 	if err := decodeAPIJSON(writer, request, &body); err != nil {
-		writeAPIError(writer, http.StatusBadRequest, err.Error())
+		writeAPIError(writer, request, http.StatusBadRequest, err.Error())
 		return
 	}
 	switch body.Decision {
 	case ResolutionConfirm, ResolutionFail, ResolutionNeedsReview:
 	default:
-		writeAPIError(writer, http.StatusBadRequest, "decision must be confirm, fail, or needs_review")
+		writeAPIError(writer, request, http.StatusBadRequest, "decision must be confirm, fail, or needs_review")
 		return
 	}
 	state, err := handler.service.Resolve(
@@ -228,12 +266,12 @@ func (handler *apiHandler) resolvePayment(writer http.ResponseWriter, request *h
 		if errors.Is(err, ErrPaymentNotFound) {
 			status = http.StatusNotFound
 		}
-		writeAPIError(writer, status, "manual resolution was rejected")
+		writeAPIError(writer, request, status, "manual resolution was rejected")
 		return
 	}
 	response, err := handler.paymentResponse(state)
 	if err != nil {
-		writeAPIError(writer, http.StatusInternalServerError, "payment history verification failed")
+		writeAPIError(writer, request, http.StatusInternalServerError, "payment history verification failed")
 		return
 	}
 	writeJSON(writer, response)
@@ -242,7 +280,7 @@ func (handler *apiHandler) resolvePayment(writer http.ResponseWriter, request *h
 func (handler *apiHandler) authenticateRequest(writer http.ResponseWriter, request *http.Request) (string, bool) {
 	principal, err := handler.authenticate(request)
 	if err != nil || strings.TrimSpace(principal) == "" {
-		writeAPIError(writer, http.StatusUnauthorized, "authentication required")
+		writeAPIError(writer, request, http.StatusUnauthorized, "authentication required")
 		return "", false
 	}
 	return principal, true
@@ -256,18 +294,63 @@ func (handler *apiHandler) paymentResponse(state State) (paymentResponse, error)
 	if err != nil {
 		return paymentResponse{}, err
 	}
-	return paymentResponse{
-		Payment: paymentView{
-			ID:                state.PaymentID,
-			OrderReference:    state.OrderReference,
-			AmountKES:         state.AmountKES,
-			MSISDNMasked:      state.MSISDNMasked,
-			Status:            state.Status,
-			CheckoutRequestID: state.CheckoutRequestID,
-			ReceiptNumber:     state.ReceiptNumber,
-		},
-		HistoryHash: hash,
+	view, err := handler.paymentView(state)
+	if err != nil {
+		return paymentResponse{}, err
+	}
+	return paymentResponse{Payment: view, HistoryHash: hash}, nil
+}
+
+func (handler *apiHandler) paymentView(state State) (paymentView, error) {
+	events, err := handler.service.Repository.Events(state.PaymentID)
+	if err != nil {
+		return paymentView{}, err
+	}
+	createdAt := time.Time{}
+	if len(events) > 0 {
+		createdAt = events[0].RecordedAt
+	}
+	resultCode, resultDescription := latestResultDetails(events)
+	return paymentView{
+		ID:                state.PaymentID,
+		OrderReference:    state.OrderReference,
+		AmountKES:         state.AmountKES,
+		MSISDNMasked:      state.MSISDNMasked,
+		Status:            state.Status,
+		CheckoutRequestID: state.CheckoutRequestID,
+		ReceiptNumber:     state.ReceiptNumber,
+		CreatedAt:         createdAt,
+		ResultCode:        resultCode,
+		ResultDescription: resultDescription,
 	}, nil
+}
+
+func latestResultDetails(events []Event) (code, description string) {
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
+		switch event.Type {
+		case EventVerificationResult:
+			data, err := payloadAs[VerificationResultData](event)
+			if err == nil && data.ResultCode != "" {
+				return data.ResultCode, data.ResultDescription
+			}
+		case EventCallbackReceived:
+			data, err := payloadAs[CallbackReceivedData](event)
+			if err == nil && data.ResultCode != "" {
+				return data.ResultCode, data.ResultDescription
+			}
+		}
+	}
+	return "", ""
+}
+
+func eventDigest(event Event) string {
+	data, err := event.CanonicalBytes()
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func sanitizedPayload(event Event) (json.RawMessage, error) {
@@ -294,10 +377,38 @@ func decodeAPIJSON(writer http.ResponseWriter, request *http.Request, destinatio
 	return nil
 }
 
-func writeAPIError(writer http.ResponseWriter, status int, message string) {
+func writeAPIError(writer http.ResponseWriter, request *http.Request, status int, message string) {
+	requestID := writer.Header().Get("X-Request-Id")
+	if requestID == "" && request != nil {
+		requestID = ensureRequestID(writer, request)
+	}
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
-	writeJSON(writer, apiError{Error: message})
+	writeJSON(writer, apiError{Error: message, RequestID: requestID})
+}
+
+func withRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ensureRequestID(writer, request)
+		next.ServeHTTP(writer, request)
+	})
+}
+
+func ensureRequestID(writer http.ResponseWriter, request *http.Request) string {
+	if existing := strings.TrimSpace(writer.Header().Get("X-Request-Id")); existing != "" {
+		return existing
+	}
+	id := strings.TrimSpace(request.Header.Get("X-Request-Id"))
+	if id == "" {
+		random := make([]byte, 16)
+		if _, err := rand.Read(random); err != nil {
+			id = "payguard-request"
+		} else {
+			id = hex.EncodeToString(random)
+		}
+	}
+	writer.Header().Set("X-Request-Id", id)
+	return id
 }
 
 func writeJSON(writer http.ResponseWriter, value any) {

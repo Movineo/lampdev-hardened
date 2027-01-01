@@ -89,6 +89,8 @@ type VerificationResultData struct {
 	VerificationID    string         `json:"verification_id"`
 	CheckoutRequestID string         `json:"checkout_request_id"`
 	ResultCode        string         `json:"result_code"`
+	ResultDescription string         `json:"result_description,omitempty"`
+	ResponseCode      string         `json:"response_code,omitempty"`
 	Classification    Classification `json:"classification"`
 	RuleSetVersion    string         `json:"rule_set_version"`
 	ReceiptNumber     string         `json:"receipt_number,omitempty"`

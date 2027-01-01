@@ -1,0 +1,17 @@
+FROM golang:1.26.10 AS builder
+
+WORKDIR /src
+COPY forkstate/go.mod forkstate/go.sum ./
+RUN go mod download
+COPY forkstate/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/payguard ./cmd/payguard
+
+FROM registry.access.redhat.com/ubi10/ubi-minimal:latest
+RUN microdnf install -y ca-certificates tzdata && \
+    microdnf clean all && \
+    mkdir -p /var/lib/payguard && \
+    chown 10001:0 /var/lib/payguard
+COPY --from=builder /out/payguard /usr/local/bin/payguard
+USER 10001:0
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/payguard", "serve"]

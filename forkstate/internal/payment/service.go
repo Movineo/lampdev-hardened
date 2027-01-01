@@ -35,9 +35,11 @@ type STKPushResponse struct {
 }
 
 type STKQueryResponse struct {
-	ResultCode    string
-	ReceiptNumber string
-	AmountKES     int64
+	ResultCode        string
+	ResultDescription string
+	ResponseCode      string
+	ReceiptNumber     string
+	AmountKES         int64
 }
 
 type CreatePaymentRequest struct {
@@ -185,6 +187,8 @@ func (service *PaymentService) Verify(ctx context.Context, paymentID string) (St
 		VerificationID:    verificationID,
 		CheckoutRequestID: state.CheckoutRequestID,
 		ResultCode:        response.ResultCode,
+		ResultDescription: response.ResultDescription,
+		ResponseCode:      response.ResponseCode,
 		ReceiptNumber:     response.ReceiptNumber,
 		AmountKES:         response.AmountKES,
 	})

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "version": "daraja-portal-v2",
+  "codes": {
+    "0": {
+      "classification": "success",
+      "verified": true,
+      "source": "official Daraja M-Pesa Express portal pack v2"
+    },
+    "1032": {
+      "classification": "final_failure",
+      "verified": true,
+      "source": "official Daraja M-Pesa Express portal pack v2"
+    }
+  }
+}

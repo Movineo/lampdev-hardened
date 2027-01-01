@@ -604,7 +604,7 @@ export function PaymentDetailPage() {
   async function appendResolution(resolution: ResolvePaymentRequest) {
     await api.resolvePayment(id, resolution);
     setDialogOpen(false);
-    await loadPayment(false);
+    await loadPayment();
   }
 
   const displayPayment = payment?.id === id ? payment : null;

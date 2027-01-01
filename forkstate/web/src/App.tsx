@@ -11,6 +11,13 @@ import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { HttpPayguardApi, type PayguardApi } from "./api";
 import { PaymentDetailPage } from "./pages/PaymentDetailPage";
 import { PaymentsPage } from "./pages/PaymentsPage";
+import {
+  ConfigPage,
+  HealthPage,
+  ReconciliationPage,
+  ReplayPage,
+  ReviewQueuePage,
+} from "./pages/OperationsPages";
 
 type Theme = "system" | "light" | "dark";
 
@@ -168,11 +175,11 @@ function Brand() {
 
 const navigation = [
   { label: "Payments", path: "/payments", icon: "payments", enabled: true },
-  { label: "Needs review", path: "/review-queue", icon: "review", enabled: false },
-  { label: "Reconciliation", path: "/reconciliation", icon: "reconcile", enabled: false },
-  { label: "Replay", path: "/replay", icon: "replay", enabled: false },
-  { label: "Health", path: "/health", icon: "health", enabled: false },
-  { label: "Configuration", path: "/config", icon: "config", enabled: false },
+  { label: "Needs review", path: "/review-queue", icon: "review", enabled: true },
+  { label: "Reconciliation", path: "/reconciliation", icon: "reconcile", enabled: true },
+  { label: "Replay", path: "/replay", icon: "replay", enabled: true },
+  { label: "Health", path: "/health", icon: "health", enabled: true },
+  { label: "Configuration", path: "/config", icon: "config", enabled: true },
 ];
 
 function NavigationIcon({
@@ -283,16 +290,6 @@ function Shell({
   );
 }
 
-function ComingSoon({ name }: { name: string }) {
-  return (
-    <section className="empty-state panel">
-      <h1>{name}</h1>
-      <p>This screen is planned for a later implementation phase.</p>
-      <Link className="button button-secondary" to="/payments">Return to payments</Link>
-    </section>
-  );
-}
-
 export function App() {
   const [theme, setTheme] = useTheme();
   const [token, setToken] = useState<string | null>(null);
@@ -338,11 +335,11 @@ export function App() {
         <Routes>
           <Route element={<PaymentsPage />} path="/payments" />
           <Route element={<PaymentDetailPage />} path="/payments/:id" />
-          <Route element={<ComingSoon name="Needs review" />} path="/review-queue" />
-          <Route element={<ComingSoon name="Reconciliation" />} path="/reconciliation" />
-          <Route element={<ComingSoon name="Replay and verify" />} path="/replay" />
-          <Route element={<ComingSoon name="System health" />} path="/health" />
-          <Route element={<ComingSoon name="Result-code configuration" />} path="/config" />
+          <Route element={<ReviewQueuePage />} path="/review-queue" />
+          <Route element={<ReconciliationPage />} path="/reconciliation" />
+          <Route element={<ReplayPage />} path="/replay" />
+          <Route element={<HealthPage />} path="/health" />
+          <Route element={<ConfigPage />} path="/config" />
           <Route element={<Navigate replace to="/payments" />} path="*" />
         </Routes>
       </Shell>

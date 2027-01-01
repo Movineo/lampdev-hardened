@@ -3,6 +3,9 @@ package payment
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -11,6 +14,23 @@ import (
 )
 
 var testTime = time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+func TestDeploymentResultCodeTableIsFailClosed(t *testing.T) {
+	file, err := os.Open(filepath.Join("..", "..", "config", "result-codes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := LoadResultCodeTable(file)
+	closeErr := file.Close()
+	if err := errors.Join(err, closeErr); err != nil {
+		t.Fatal(err)
+	}
+	if table.Classify("0") != ClassificationSuccess ||
+		table.Classify("1032") != ClassificationFinalFailure ||
+		table.Classify("1037") != ClassificationUnknownVerify {
+		t.Fatalf("deployment result-code policy is not fail-closed: %#v", table)
+	}
+}
 
 func testRules() ResultCodeTable {
 	return ResultCodeTable{

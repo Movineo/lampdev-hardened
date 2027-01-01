@@ -116,4 +116,28 @@ func TestDarajaConfigValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatal("AccountReference over 12 characters unexpectedly accepted")
 	}
+	for _, config := range []DarajaConfig{
+		{
+			Environment:       DarajaSandbox,
+			ConsumerKey:       "key",
+			ConsumerSecret:    "secret",
+			Passkey:           "pass",
+			BusinessShortCode: "12x456",
+			TransactionType:   "CustomerBuyGoodsOnline",
+			AccountReference:  "ORDER123",
+		},
+		{
+			Environment:       DarajaSandbox,
+			ConsumerKey:       "key",
+			ConsumerSecret:    "secret",
+			Passkey:           "pass",
+			BusinessShortCode: "123456",
+			TransactionType:   "CustomerBuyGoodsOnline",
+			AccountReference:  "ORDER-123",
+		},
+	} {
+		if _, err := NewDarajaClient(config); err == nil {
+			t.Fatalf("invalid Daraja config unexpectedly accepted: %#v", config)
+		}
+	}
 }

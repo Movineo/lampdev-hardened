@@ -8,12 +8,14 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type CallbackHTTPConfig struct {
 	SecretToken string
 	AllowedIPs  []net.IP
 	MaxBodySize int64
+	OnAccepted  func(time.Time)
 }
 
 func NewCallbackHTTPHandler(inbox *CallbackInbox, config CallbackHTTPConfig) (http.Handler, error) {
@@ -91,6 +93,9 @@ func (handler *callbackHTTPHandler) receive(writer http.ResponseWriter, request 
 	if _, err := handler.inbox.Persist(raw); err != nil {
 		http.Error(writer, "callback could not be durably accepted", http.StatusServiceUnavailable)
 		return
+	}
+	if handler.config.OnAccepted != nil {
+		handler.config.OnAccepted(time.Now().UTC())
 	}
 	writer.WriteHeader(http.StatusOK)
 }

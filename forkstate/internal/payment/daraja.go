@@ -42,9 +42,10 @@ type DarajaHTTPClient struct {
 }
 
 type darajaTokenCache struct {
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	mu       sync.Mutex
+	token    string
+	expires  time.Time
+	cachedAt time.Time
 }
 
 var sharedDarajaCaches sync.Map
@@ -59,15 +60,24 @@ func NewDarajaClient(config DarajaConfig) (*DarajaHTTPClient, error) {
 	if config.BusinessShortCode == "" {
 		return nil, fmt.Errorf("Daraja business shortcode is required")
 	}
+	if !isNumericShortcode(config.BusinessShortCode) {
+		return nil, fmt.Errorf("Daraja business shortcode must contain 5 or 6 digits")
+	}
 	if config.TransactionType != "CustomerPayBillOnline" && config.TransactionType != "CustomerBuyGoodsOnline" {
 		return nil, fmt.Errorf("Daraja transaction type must be CustomerPayBillOnline or CustomerBuyGoodsOnline")
 	}
 	if config.AccountReference == "" || len([]byte(config.AccountReference)) > 12 {
 		return nil, fmt.Errorf("Daraja AccountReference is required and limited to 12 characters")
 	}
+	for _, char := range config.AccountReference {
+		if !isASCIIAlphaNumeric(char) {
+			return nil, fmt.Errorf("Daraja AccountReference must be alphanumeric")
+		}
+	}
 	if len([]byte(config.TransactionDesc)) > 13 {
 		return nil, fmt.Errorf("Daraja TransactionDesc is limited to 13 characters")
 	}
+
 	baseURL := config.BaseURL
 	if baseURL == "" {
 		switch config.Environment {
@@ -94,6 +104,24 @@ func NewDarajaClient(config DarajaConfig) (*DarajaHTTPClient, error) {
 	}, nil
 }
 
+func isNumericShortcode(value string) bool {
+	if len(value) != 5 && len(value) != 6 {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlphaNumeric(char rune) bool {
+	return char >= 'a' && char <= 'z' ||
+		char >= 'A' && char <= 'Z' ||
+		char >= '0' && char <= '9'
+}
+
 func (client *DarajaHTTPClient) AccessToken(ctx context.Context) (string, error) {
 	client.cache.mu.Lock()
 	defer client.cache.mu.Unlock()
@@ -111,9 +139,22 @@ func (client *DarajaHTTPClient) AccessToken(ctx context.Context) (string, error)
 	if lifetime > time.Hour {
 		lifetime = time.Hour
 	}
+	now := time.Now()
 	client.cache.token = token
-	client.cache.expires = time.Now().Add(lifetime - time.Minute)
+	client.cache.cachedAt = now
+	client.cache.expires = now.Add(lifetime - time.Minute)
 	return token, nil
+}
+
+// TokenCacheAge reports how long the current OAuth token has been cached.
+// It never returns the token value.
+func (client *DarajaHTTPClient) TokenCacheAge() (time.Duration, bool) {
+	client.cache.mu.Lock()
+	defer client.cache.mu.Unlock()
+	if client.cache.token == "" || client.cache.cachedAt.IsZero() {
+		return 0, false
+	}
+	return time.Since(client.cache.cachedAt), true
 }
 
 func (client *DarajaHTTPClient) mintToken(ctx context.Context) (string, int64, error) {
@@ -257,7 +298,10 @@ func (client *DarajaHTTPClient) QuerySTK(ctx context.Context, checkoutRequestID 
 		return STKQueryResponse{}, err
 	}
 	var parsed struct {
-		ResultCode json.RawMessage `json:"ResultCode"`
+		ResultCode          json.RawMessage `json:"ResultCode"`
+		ResultDesc          string          `json:"ResultDesc"`
+		ResponseCode        json.RawMessage `json:"ResponseCode"`
+		ResponseDescription string          `json:"ResponseDescription"`
 	}
 	if err := json.Unmarshal(removeTrailingJSONCommas(response), &parsed); err != nil {
 		return STKQueryResponse{}, fmt.Errorf("decode Daraja STK Query response: %w", err)
@@ -266,7 +310,16 @@ func (client *DarajaHTTPClient) QuerySTK(ctx context.Context, checkoutRequestID 
 	if err != nil {
 		return STKQueryResponse{}, err
 	}
-	return STKQueryResponse{ResultCode: resultCode}, nil
+	responseCode, _ := lenientResultCode(parsed.ResponseCode)
+	description := strings.TrimSpace(parsed.ResultDesc)
+	if description == "" {
+		description = strings.TrimSpace(parsed.ResponseDescription)
+	}
+	return STKQueryResponse{
+		ResultCode:        resultCode,
+		ResultDescription: description,
+		ResponseCode:      responseCode,
+	}, nil
 }
 
 func (client *DarajaHTTPClient) postJSON(ctx context.Context, path, token string, body any) ([]byte, error) {
@@ -299,6 +352,7 @@ func (client *DarajaHTTPClient) invalidateToken() {
 	client.cache.mu.Lock()
 	client.cache.token = ""
 	client.cache.expires = time.Time{}
+	client.cache.cachedAt = time.Time{}
 	client.cache.mu.Unlock()
 }
 

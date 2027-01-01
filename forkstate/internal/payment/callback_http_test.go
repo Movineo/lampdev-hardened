@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCallbackHTTPHandlerPersistsWithoutRedirectingOrProcessingInline(t *testing.T) {
@@ -88,5 +89,33 @@ func TestCallbackHTTPHandlerRejectsOversizedBody(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("oversized callback was persisted: %v", pending)
+	}
+}
+
+func TestCallbackHTTPHandlerReportsDurablyAcceptedCallback(t *testing.T) {
+	inbox, err := OpenCallbackInbox(filepath.Join(t.TempDir(), "inbox"), []byte(strings.Repeat("h", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var acceptedAt time.Time
+	handler, err := NewCallbackHTTPHandler(inbox, CallbackHTTPConfig{
+		SecretToken: "callback-token",
+		AllowedIPs:  []net.IP{net.ParseIP("127.0.0.1")},
+		OnAccepted: func(at time.Time) {
+			acceptedAt = at
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/webhooks/stk/callback-token", strings.NewReader(`{"ok":true}`))
+	request.RemoteAddr = "127.0.0.1:12345"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("callback status = %d, want 200", response.Code)
+	}
+	if acceptedAt.IsZero() || time.Since(acceptedAt) > time.Minute {
+		t.Fatalf("accepted callback timestamp = %v", acceptedAt)
 	}
 }

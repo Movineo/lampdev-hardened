@@ -450,6 +450,15 @@ func HashPaymentRecords(records [][]byte) (string, error) {
 	return HistoryHash(events)
 }
 
+func (repository *Repository) ResultCodeTable() ResultCodeTable {
+	repository.mu.RLock()
+	defer repository.mu.RUnlock()
+	if repository.closed {
+		return ResultCodeTable{}
+	}
+	return repository.ledger.table.clone()
+}
+
 func (repository *Repository) PaymentIDs() []string {
 	repository.mu.RLock()
 	defer repository.mu.RUnlock()

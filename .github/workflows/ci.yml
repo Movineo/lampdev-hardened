@@ -1,4 +1,4 @@
-name: CI
+name: Payguard CI
 
 on:
   push:
@@ -12,17 +12,21 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: forkstate
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: forkstate/go.mod
       - run: go test -race -count=1 ./...
       - run: go vet ./...
       - run: go build ./...
       - run: test -z "$(gofmt -l .)"
       - run: git diff --check
       - run: bash -n examples/banking/run.sh
+      - run: bash -n ../setup-secrets.sh ../build-bootc.sh ../build-payguard-image.sh
       - name: Smoke-test SACCO scenario report
         run: |
           temp_dir="$(mktemp -d)"
@@ -38,9 +42,29 @@ jobs:
 
   fuzz-smoke:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: forkstate
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: forkstate/go.mod
       - run: go test ./internal/engine -run=^$ -fuzz=FuzzReplay -fuzztime=5s
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: forkstate/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: forkstate/web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
